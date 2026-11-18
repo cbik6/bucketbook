@@ -1,0 +1,313 @@
+# Decisions
+
+Notable technical decisions, newest at the bottom of each phase. Each entry says what
+was decided and why, in plain terms.
+
+## Phase 1: Foundation (2026-11-17)
+
+### D1. npm as the package manager
+
+It ships with Node, so contributors need nothing extra.
+
+### D2. Next.js App Router for UI and server, TypeScript strict everywhere
+
+One codebase and one container for pages, server logic and API routes.
+
+### D3. Next.js Cache Components left on
+
+Next.js 16 enables Cache Components by default and plans to make it mandatory. Every
+screen in this app is per-user, so pages read the session inside a `<Suspense>`
+boundary and nothing is cached across users. Adopting it now avoids a rewrite later.
+
+### D4. PostgreSQL with Drizzle ORM, SQL migrations committed
+
+Drizzle generates plain SQL files in `drizzle/` that are easy to read and review. Tables
+and columns use clear snake_case names (`accounts.parent_account_id`) so the database is
+pleasant to query directly.
+
+### D5. Migrations run on startup, inside the app
+
+`src/instrumentation.ts` runs before the server accepts requests: it validates config,
+applies pending migrations (under a Postgres advisory lock, so two instances can't race),
+then starts the job queue. If anything fails the process exits with a clear message and
+Docker restarts it, instead of serving a half-working app. This keeps the image a single
+`node server.js` with no separate migration container.
+
+### D6. Money is integer cents
+
+Stored as `bigint` cents. App code uses JavaScript numbers guarded by
+`Number.isSafeInteger`, which is exact up to about $90 trillion. Parsing more than two
+decimal places is an error rather than a silent rounding.
+
+### D7. Better Auth for email and password sign-in
+
+Its tables are renamed `auth_sessions`, `auth_accounts` and `auth_verifications` so they
+are never confused with the chart of accounts; `users` keeps its plain name. IDs are
+UUIDs. Better Auth's telemetry is explicitly off. A database hook closes sign-up once
+the first user exists (single user for now). Sessions last 30 days.
+
+### D8. Multi-user ready schema
+
+`book_members` (book, user, role of owner, editor or viewer) exists from day one and
+every book query goes through it, so sharing later needs UI, not a schema rewrite.
+
+### D9. Chart of accounts integrity in the database, not only in code
+
+- A composite foreign key on `(book_id, parent_account_id)` makes cross-book parents
+  impossible.
+- Check constraints limit `type` and `subtype` to known values, stop an account from
+  being its own parent, and stop a bucket parent from accepting postings.
+- Unique indexes: account numbers per book, sibling names per type (case-insensitive),
+  and one account per system role per book.
+- Rules that need the whole tree (no cycles, children match the parent's type, archive
+  children first) live in `src/server/accounts/rules.ts` as pure functions with tests.
+  Text plus check constraints were chosen over Postgres enum types because they are
+  easier to change in later migrations.
+
+### D10. `accounts.allows_posting` and system roles
+
+Ordinary parent accounts accept postings (QuickBooks style). Bucket parents never do, so
+a real account always equals the sum of its buckets. System accounts (Opening Balance
+Equity, Retained Earnings) are found by `system_role`, never by name, so users can rename
+them safely. They cannot be archived, deleted, moved or retyped.
+
+### D11. Accounts with activity are archived, not deleted
+
+Deleting is allowed only for leaf accounts with no activity. In Phase 1 nothing has
+activity yet; `accountHasActivity()` will check journal lines from Phase 2.
+
+### D12. Audit log written in the same transaction as each change
+
+`recordAudit()` stores the row before and after as JSON. Secrets (passwords, tokens, the
+SimpleFIN Access URL) are redacted even if a caller passes them in.
+
+### D13. Book templates as data files
+
+Household, Small Business and Blank live in `src/server/accounts/templates/` as plain
+TypeScript data, with tests that check every template's integrity (valid detail types,
+unique numbers and names, exactly one of each system account).
+
+### D14. `books.currency_code` defaults to USD
+
+Single currency in v1, but the column keeps the door open.
+
+### D15. Job queue: pg-boss inside the app container
+
+Jobs are stored in Postgres (schema `pgboss`), so Compose stays at two services with no
+Redis. It is started from the same startup hook and uses at most two connections.
+
+### D16. SimpleFIN credentials encrypted with AES-256-GCM
+
+`APP_ENCRYPTION_KEY` (32 bytes) encrypts the Access URL at rest. The stored value carries
+a version prefix so the key or algorithm can be rotated later.
+
+### D17. Setup wizard state is derived from the data
+
+Whether a user exists, whether a book exists, and the `setup_completed_at` setting. An
+interrupted wizard resumes at the right step, and it can't be rerun once complete.
+
+### D18. Docker image: Next.js standalone output on node:24-alpine
+
+Three build stages; the runtime image holds only the standalone server, static files and
+SQL migrations, and runs as a non-root user. A `HEALTHCHECK` calls `/api/health`.
+Postgres 18 mounts its volume at `/var/lib/postgresql` (the layout changed in version 18).
+
+### D19. Low-memory development plan
+
+The dev VM has about 2.6 GB of RAM (sometimes less) plus 4 GB of swap. So:
+
+- Dev Postgres is capped (`shared_buffers=32MB`, `max_connections=30`, 256 MB container
+  limit) in `docker-compose.dev.yml`.
+- The app's pool is small (`DB_POOL_MAX`, default 5) and pg-boss uses 2 connections.
+- Integration tests run one file at a time against a separate `bucketbook_test` database.
+- Playwright runs on its own, never alongside Vitest, and runs inside Microsoft's
+  Playwright Docker image so the VM needs no browser libraries.
+- Avoid parallel heavy builds; stop the dev server before building the image. Production
+  image builds move to GitHub Actions in Phase 7.
+
+### D20. End-to-end tests run against a real throwaway install
+
+`scripts/e2e.sh` builds the image, starts a separate compose project on port 3100 with
+random secrets, runs Playwright, then removes it with its volumes. That tests the Docker
+setup and the first-run wizard exactly as a new user would see them.
+
+### D21. Design direction (superseded by D24)
+
+UI follows the Impeccable skill (product context in `PRODUCT.md`) and Emil Kowalski's
+design-engineering skill. Look: a deep spruce navigation rail, warm paper work area, and
+a single marigold signal color, with Geist for text and tabular figures. Distinction
+comes from interaction craft rather than decoration: press feedback on buttons, menus
+that grow from their trigger, press-and-hold to archive instead of confirmation dialogs,
+an undo toast, and no animation on keyboard actions. The "fill line" (a clip-path fill)
+is the signature element, used for setup progress now and bucket goals in Phase 4. Light
+and dark follow the system with a manual toggle.
+
+### D22. Native form controls for selects
+
+Account pickers use the browser's own `<select>`, which is fully keyboard accessible and
+behaves well on phones. A searchable picker can come later if lists get long.
+
+### D23. Agent skills are restored, not committed
+
+Third-party skills (Impeccable, Emil Kowalski's skills) are pinned in `skills-lock.json`
+and restored with `npx skills experimental_install`, so the public repo doesn't vendor
+their files.
+
+## Phase 1 follow-up (2026-11-17)
+
+### D24. Visual direction changed to "Balanced"
+
+After seeing the first build, Clark compared three rounds of directions and chose
+"Balanced", picked mainly because it feels clean. It replaces the spruce and marigold
+look from D21; the interaction details from D21 stay (press feedback, menus that grow
+from their trigger, press-and-hold to archive, undo toasts, no animation on keyboard
+actions, the clip-path fill line).
+
+- A felt-green rail and top bar (#1f5b3f), a plain white page, and Figtree for all text,
+  with tabular figures. Geist Mono stays for account numbers only.
+- Green is the action color (buttons, focus, selection, progress fills). Pale yellow marks
+  focus and the active item on the green rail, where green would disappear.
+- Four soft pastels (pink, yellow, green, blue) are reserved for buckets in Phase 4, so a
+  bucket is recognizable at a glance without the rest of the screen getting busy.
+- Every text and control color was checked against WCAG AA in light and dark mode.
+- Fonts are self-hosted at build time by Next.js, so the app makes no requests to Google
+  when it runs.
+
+## Phase 2: Ledger (2026-11-17)
+
+### D25. Corrections: edit as a new version, or reverse
+
+Clark chose to support both. Editing a posted entry saves a new version: the old lines
+stay in `journal_lines` with `is_current = false`, each version's date and memo are kept
+in `journal_entry_versions`, and the audit log stores before and after. Reversing posts
+a mirror-image entry (kind `reversal`) on a date you choose, linked to the original. A
+reversed entry or a reversal can't be edited, and an entry can be reversed only once.
+Reconciled-entry warnings arrive with reconciliation in Phase 5.
+
+### D26. Double entry enforced by the database, not only the app
+
+A deferred constraint trigger checks every entry at COMMIT: at least two current lines,
+debits equal credits, and only one version marked current. Other triggers make lines
+append-only (no edits or deletes, except flipping `is_current` off), make version
+history and entries undeletable (except when a whole book is removed), and refuse
+postings to accounts with `allows_posting = false` (bucket parents). Composite foreign
+keys keep every line, account and reversal inside one book. Integration tests write raw
+SQL to prove these hold even if app code is bypassed.
+
+### D27. A `ledger_lines` view for reports and hand-written SQL
+
+One row per current line with the entry's number, date and memo, plus `net_cents`
+(debit minus credit). Reports and registers read it, and it is the easiest place to
+start when querying the books directly, for example:
+`select account_id, sum(net_cents) from ledger_lines group by account_id;`
+
+### D28. Opening balances are one versioned entry
+
+Each book has at most one `opening_balance` entry, dated on the book's start date, with
+the difference posted to Opening Balance Equity. You enter balances as positive,
+statement-style amounts and the app turns them into debits or credits. Saving again
+records a new version. Changing the start date moves the entry (as a new version) and
+is refused while other entries are dated before the new date. Regular entries can't be
+dated before the start date.
+
+### D29. Accounts with history
+
+Accounts with any journal lines (current or replaced) can't be deleted, can't change
+type, and can be archived only when their balance is zero, so history stays meaningful.
+
+### D30. Entry numbers
+
+Entries are numbered per book (JE 1, JE 2, ...), assigned inside the posting
+transaction while the book row is locked, so numbers never collide.
+
+### D31. Bank data waits in a review queue
+
+Every bank transaction (SimpleFIN or CSV) lands in `bank_transactions` and stays there
+until you approve it. Approving posts a journal entry of kind `bank`: one line on the
+bank or card account for the bank's amount, and one line per category (several for a
+split, which must add up exactly). The bank's sign is kept: positive means the account
+went up, which is always a debit to that account, for checking and for credit cards
+alike. A posted transaction points at its entry, and the database refuses `posted`
+without one.
+
+### D32. Entries that record bank transactions stay tied to them
+
+Editing a `bank` or `transfer` entry is allowed (to recategorize), but the lines on the
+bank account must still add up to the bank's amount, so the books and the bank can't
+drift apart by accident. Reversing such an entry sends its bank transactions back to For
+review, which is the "undo" for an approval.
+
+### D33. Transfers: one entry in a book, a linked pair across books
+
+Two transactions on different accounts with equal and opposite amounts no more than four
+days apart are suggested as a transfer. Closest dates pair first; on a tie a partner in
+the same book wins. Within one book a match posts a single `transfer` entry between the
+two accounts, dated on the day the money left. Across books (Clark's choice: "matched
+pair"), each book posts its own side against an account that stands for the other book
+(for example Investment in the LLC at home, Owner Contributions in the LLC). Both entries
+share a `transfer_group_id`, each entry page links to the other, and reversing one says
+to reverse the other too. The two counterpart accounts are remembered per pair of books.
+
+### D34. Matching an entry that already exists
+
+When a bank transaction's amount already appears on that account in an entry a few days
+away (typed by hand, or the other side of a transfer you categorized from one account),
+the review queue offers "Already recorded". Matching links the bank transaction to that
+entry without posting anything new. An entry can account for one bank transaction per
+account.
+
+### D35. SimpleFIN sync
+
+- Protocol 2.0 (`version=2`, `errlist`, `connections`), still reading the older
+  `errors` and `org` fields. Bridge messages are shown on the Bank connections page.
+- The Access URL is AES-256-GCM encrypted at rest. Requests send it as a Basic auth
+  header, never in the URL, and error messages are scrubbed of credentials.
+- A Setup Token is claimed once. A full Access URL is also accepted, which is how the
+  public demo connects and how a connection moves between installs.
+- Each mapped account remembers the range already fetched. A sync re-reads the last five
+  days (plus back to the oldest pending charge), then fetches older history back to the
+  book's start date. Windows are 45 days, because the bridge warns above that even
+  though it allows 90.
+- The bridge expects about 24 requests a day. Every request is logged, a sync stops at 20
+  in 24 hours, and one sync makes at most 8 requests, so a long backfill continues over
+  the next syncs, newest history first.
+- One scheduled sync a day per connection at a chosen hour (server time zone, `TZ`) and a
+  random minute, plus Sync now. A lock column keeps two syncs of one connection from
+  overlapping.
+
+### D36. Pending charges and duplicates
+
+Dedupe is by SimpleFIN account plus transaction id first. Pending charges are stored and
+shown but can't be approved. When a pending charge posts under the same id it moves to
+For review with the posted amount (tips change it). When the bank stops reporting a
+pending charge (dropped, or replaced by a posted one with a new id) it is marked removed.
+A new posted transaction with the same amount on the same account within three days of
+one already in review or posted is flagged as a possible duplicate; you choose "It's a
+duplicate" (exclude) or "Keep both". Nothing is skipped silently. CSV rows are
+fingerprinted (date, amount, description, and position among identical rows) so
+re-importing a file skips what is already there, and rows that match a SimpleFIN
+transaction are flagged the same way.
+
+### D37. Rules suggest, they never post
+
+Conditions: text in the payee, description or either (contains, is exactly, starts with,
+or a regular expression, with obviously slow patterns refused), money in or out, an
+amount range, and the bank account. Actions: category, payee name, memo, and "treat as a
+transfer"; a bucket action is stored for Phase 4. Rules run top to bottom and, for each
+action, the first matching rule that sets it wins. Suggestions are recomputed whenever
+rules change. Approving with "Always use this category" saves a rule matching that
+payee exactly.
+
+### D38. Receipts
+
+Photos (JPEG, PNG, HEIC, WebP, GIF) and PDFs up to 10 MB, identified by their first bytes
+rather than the file name. Files live on the receipts volume under the book's id and are
+served only to members of that book, inline, with `nosniff` and a sandbox policy so a
+file can never run as a page. A receipt added to a bank transaction in review shows on
+the journal entry it becomes. Server actions accept bodies up to 11 MB for this.
+
+### D39. Payee on journal entries
+
+Entries gained an optional payee (versioned like the memo) because bank data has one and
+reports will group by it. The `ledger_lines` view adds `entry_payee` at the end, so
+existing queries keep working.
