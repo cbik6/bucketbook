@@ -112,6 +112,50 @@ describe("migrations", () => {
     });
   });
 
+  it("0021 gives an existing Cost of Goods Sold account its role, once per book", async () => {
+    const book = await makeBook("Shop");
+    const other = await makeBook("Other");
+    const [cogs] = await getDb()
+      .insert(accounts)
+      .values({
+        bookId: book.id,
+        name: "Cost of goods sold",
+        type: "expense",
+        subtype: "cost_of_goods_sold",
+      })
+      .returning();
+    // One nested under another account, and one with another name, stay as they are.
+    const [renamed] = await getDb()
+      .insert(accounts)
+      .values({
+        bookId: other.id,
+        name: "Materials",
+        type: "expense",
+        subtype: "cost_of_goods_sold",
+      })
+      .returning();
+    const sqlText = readFileSync("drizzle/0021_inventory.sql", "utf8");
+    for (const statement of sqlText.split("--> statement-breakpoint")) {
+      if (statement.includes(`UPDATE "accounts" a SET "system_role" = 'cost_of_goods_sold'`)) {
+        await getPool().query(statement);
+        await getPool().query(statement);
+      }
+    }
+    const after = await getDb().select().from(accounts);
+    expect(after.find((a) => a.id === cogs!.id)).toMatchObject({
+      systemRole: "cost_of_goods_sold",
+      isSystem: true,
+    });
+    expect(after.find((a) => a.id === renamed!.id)!.systemRole).toBeNull();
+    // A book without one gets a new Cost of Goods Sold when inventory first needs it.
+    const { systemAccount } = await import("@/server/accounts/system");
+    expect(
+      await getDb().transaction((tx) => systemAccount(tx, other.id, "cost_of_goods_sold")),
+    ).not.toBe(renamed!.id);
+    const [books_] = await getDb().select().from(books).where(eq(books.id, book.id));
+    expect(books_!.inventoryMethod).toBe("fifo");
+  });
+
   it("have been applied and are safe to run again", async () => {
     const before = await appliedMigrationCount(getPool());
     expect(before).toBeGreaterThan(0);
@@ -143,7 +187,10 @@ describe("migrations", () => {
       "csv_presets",
       "document_lines",
       "documents",
+      "inventory_adjustment_lines",
+      "inventory_adjustments",
       "invitations",
+      "items",
       "journal_entries",
       "journal_entry_versions",
       "journal_lines",
@@ -157,6 +204,7 @@ describe("migrations", () => {
       "reconciliations",
       "simplefin_connections",
       "simplefin_requests",
+      "stock_movements",
       "users",
     ]);
   });

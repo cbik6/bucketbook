@@ -200,9 +200,36 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
                 cents={pl.incomeCents}
                 columns={colKeys?.map((k) => ({ key: k, cents: pl.incomeColumns[k] ?? 0 }))}
               />
+              {pl.hasCogs ? (
+                <>
+                  <SectionHead label="Cost of goods sold" span={span} />
+                  <LineRows
+                    lines={lines.filter((l) => l.cogs)}
+                    base={base}
+                    from={from}
+                    to={to}
+                    columns={colKeys}
+                    query={drill}
+                  />
+                  <TotalRow
+                    label="Total cost of goods sold"
+                    cents={pl.cogsCents}
+                    columns={colKeys?.map((k) => ({ key: k, cents: pl.cogsColumns[k] ?? 0 }))}
+                  />
+                  <TotalRow
+                    label="Gross profit"
+                    cents={pl.grossProfitCents}
+                    columns={colKeys?.map((k) => ({
+                      key: k,
+                      cents: pl.grossProfitColumns[k] ?? 0,
+                    }))}
+                    strong
+                  />
+                </>
+              ) : null}
               <SectionHead label="Expenses" span={span} />
               <LineRows
-                lines={lines.filter((l) => l.type === "expense")}
+                lines={lines.filter((l) => l.type === "expense" && !(pl.hasCogs && l.cogs))}
                 base={base}
                 from={from}
                 to={to}
@@ -211,8 +238,11 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
               />
               <TotalRow
                 label="Total expenses"
-                cents={pl.expenseCents}
-                columns={colKeys?.map((k) => ({ key: k, cents: pl.expenseColumns[k] ?? 0 }))}
+                cents={pl.hasCogs ? pl.operatingExpenseCents : pl.expenseCents}
+                columns={colKeys?.map((k) => ({
+                  key: k,
+                  cents: (pl.hasCogs ? pl.operatingExpenseColumns : pl.expenseColumns)[k] ?? 0,
+                }))}
               />
               <TotalRow
                 label="Net income"

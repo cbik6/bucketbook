@@ -89,7 +89,8 @@ export function subtypeLabel(type: AccountType, subtype: string): string {
  * Accounts the app itself depends on. Each role exists at most once per book.
  * Phase 2 posts opening balances to `opening_balance_equity`; reports close net
  * income into `retained_earnings`. Invoices post to `accounts_receivable` and
- * bills to `accounts_payable`.
+ * bills to `accounts_payable`. Inventory items keep their value in
+ * `inventory_asset` and move it to `cost_of_goods_sold` as they sell.
  */
 export const SYSTEM_ROLES = [
   "opening_balance_equity",
@@ -97,6 +98,8 @@ export const SYSTEM_ROLES = [
   "unrealized_gains",
   "accounts_receivable",
   "accounts_payable",
+  "inventory_asset",
+  "cost_of_goods_sold",
 ] as const;
 export type SystemRole = (typeof SYSTEM_ROLES)[number];
 

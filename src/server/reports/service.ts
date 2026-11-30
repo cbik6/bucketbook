@@ -34,6 +34,11 @@ export type ReportLine = {
   /** Own plus descendants per column key, when columns are requested. */
   columns?: Record<string, number>;
   hasChildren: boolean;
+  /**
+   * Under a top-level Cost of Goods Sold account (subtype cost_of_goods_sold):
+   * the Profit and Loss shows these in their own group, above Gross profit.
+   */
+  cogs?: boolean;
 };
 
 /**
@@ -205,6 +210,14 @@ export async function profitAndLoss(
     }
   }
   const lines = buildLines(all, ["income", "expense"], amounts, split ? columns : undefined);
+  // Cost of goods sold: top-level expense accounts of that subtype, with everything under them.
+  const subtypeOf = new Map(all.map((a) => [a.id, a.subtype]));
+  let inCogs = false;
+  for (const l of lines) {
+    if (l.depth === 0)
+      inCogs = l.type === "expense" && subtypeOf.get(l.id) === "cost_of_goods_sold";
+    if (inCogs) l.cogs = true;
+  }
   if (split === "class") {
     // Archived classes and Unclassified only get a column when they have amounts.
     const used = new Set(
@@ -229,6 +242,15 @@ export async function profitAndLoss(
   const expense = sum(top("expense"));
   const incomeCols = sumCols(top("income"));
   const expenseCols = sumCols(top("expense"));
+  const cogsTop = top("expense").filter((l) => l.cogs);
+  const cogs = sum(cogsTop);
+  const cogsCols = sumCols(cogsTop);
+  // Gross profit shows once there is a cost of goods sold to subtract.
+  const hasCogs =
+    cogsTop.length > 0 &&
+    lines.some(
+      (l) => l.cogs && (l.totalCents !== 0 || Object.values(l.columns ?? {}).some((v) => v !== 0)),
+    );
   return {
     lines,
     /** Column keys: months (YYYY-MM), or class ids and "none" when split by class. */
@@ -242,6 +264,19 @@ export async function profitAndLoss(
     expenseColumns: expenseCols,
     netColumns: Object.fromEntries(
       months.map((m) => [m, (incomeCols[m] ?? 0) - (expenseCols[m] ?? 0)]),
+    ),
+    /** Whether to show Cost of goods sold as its own group, with Gross profit. */
+    hasCogs,
+    cogsCents: cogs,
+    cogsColumns: cogsCols,
+    grossProfitCents: income - cogs,
+    grossProfitColumns: Object.fromEntries(
+      months.map((m) => [m, (incomeCols[m] ?? 0) - (cogsCols[m] ?? 0)]),
+    ),
+    /** Expenses other than cost of goods sold. */
+    operatingExpenseCents: expense - cogs,
+    operatingExpenseColumns: Object.fromEntries(
+      months.map((m) => [m, (expenseCols[m] ?? 0) - (cogsCols[m] ?? 0)]),
     ),
   };
 }

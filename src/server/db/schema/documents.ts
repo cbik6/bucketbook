@@ -18,6 +18,7 @@ import { accounts } from "./accounts";
 import { users } from "./auth";
 import { books } from "./books";
 import { classes } from "./classes";
+import { items } from "./items";
 import { journalEntries } from "./ledger";
 import { payees } from "./payees";
 import { inList } from "./sql-helpers";
@@ -71,6 +72,11 @@ export const documents = pgTable(
     paidCents: bigint("paid_cents", { mode: "number" }).notNull().default(0),
     /** The entry this document posted. Null while it is a draft. */
     entryId: uuid("entry_id"),
+    /**
+     * Invoices with inventory items: the entry posting their cost of goods
+     * sold (kind `inventory`), kept by the app from the stock ledger.
+     */
+    inventoryEntryId: uuid("inventory_entry_id"),
     voidedAt: timestamp("voided_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -89,6 +95,11 @@ export const documents = pgTable(
     foreignKey({
       name: "documents_entry_fk",
       columns: [t.bookId, t.entryId],
+      foreignColumns: [journalEntries.bookId, journalEntries.id],
+    }),
+    foreignKey({
+      name: "documents_inventory_entry_fk",
+      columns: [t.bookId, t.inventoryEntryId],
       foreignColumns: [journalEntries.bookId, journalEntries.id],
     }),
     uniqueIndex("documents_entry_key")
@@ -128,7 +139,7 @@ export const documents = pgTable(
  * One line of an invoice or bill. Quantity is stored in thousandths (1.5 hours
  * is 1500) so the amount, quantity times unit price rounded half away from zero
  * to the cent, is exact. A line can carry a class, which its journal line gets
- * too; room is left for an item per line later.
+ * too, and an item from the book's list.
  */
 export const documentLines = pgTable(
   "document_lines",
@@ -145,6 +156,8 @@ export const documentLines = pgTable(
     accountId: uuid("account_id").notNull(),
     /** The line's class, when the book tracks classes. */
     classId: uuid("class_id"),
+    /** The product or service on this line, if any. */
+    itemId: uuid("item_id"),
   },
   (t) => [
     foreignKey({
@@ -152,6 +165,14 @@ export const documentLines = pgTable(
       columns: [t.bookId, t.classId],
       foreignColumns: [classes.bookId, classes.id],
     }),
+    foreignKey({
+      name: "document_lines_item_fk",
+      columns: [t.bookId, t.itemId],
+      foreignColumns: [items.bookId, items.id],
+    }),
+    index("document_lines_item_idx")
+      .on(t.itemId)
+      .where(sql`${t.itemId} is not null`),
     foreignKey({
       name: "document_lines_document_fk",
       columns: [t.bookId, t.documentId],

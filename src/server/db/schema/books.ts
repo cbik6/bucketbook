@@ -13,6 +13,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { BOOK_ROLES, BOOK_TEMPLATES, REPORT_BASES } from "../../../lib/account-types";
+import { INVENTORY_METHODS } from "../../../lib/inventory";
 import { users } from "./auth";
 import { inList } from "./sql-helpers";
 
@@ -57,6 +58,11 @@ export const books = pgTable(
     defaultTermsDays: integer("default_terms_days").notNull().default(30),
     /** The sender block on printed invoices: address, email, phone. */
     senderDetails: text("sender_details"),
+    /**
+     * How inventory items are costed when they sell: fifo or average (moving
+     * average). It can change only while the book has no stock movements.
+     */
+    inventoryMethod: text("inventory_method").notNull().default("fifo"),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -75,6 +81,7 @@ export const books = pgTable(
     check("books_bill_next_number_positive", sql`${t.billNextNumber} >= 1`),
     check("books_default_terms_days_check", sql`${t.defaultTermsDays} between 0 and 365`),
     check("books_invoice_prefix_length", sql`length(${t.invoicePrefix}) <= 20`),
+    check("books_inventory_method_check", inList(t.inventoryMethod, INVENTORY_METHODS)),
   ],
 );
 

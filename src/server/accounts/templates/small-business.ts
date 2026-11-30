@@ -16,6 +16,13 @@ export const smallBusinessTemplate: ChartTemplate = {
         description: "What customers owe you on open invoices.",
         systemRole: "accounts_receivable",
       },
+      {
+        code: "1300",
+        name: "Inventory Asset",
+        subtype: "other_current_asset",
+        description: "What the stock you have on hand cost.",
+        systemRole: "inventory_asset",
+      },
       { code: "1500", name: "Equipment", subtype: "fixed_asset" },
       { code: "1510", name: "Accumulated Depreciation", subtype: "fixed_asset" },
     ],
@@ -41,7 +48,13 @@ export const smallBusinessTemplate: ChartTemplate = {
       { code: "4910", name: "Other Income", subtype: "other_income" },
     ],
     expense: [
-      { code: "5010", name: "Cost of Goods Sold", subtype: "cost_of_goods_sold" },
+      {
+        code: "5010",
+        name: "Cost of Goods Sold",
+        subtype: "cost_of_goods_sold",
+        description: "What the inventory you sold cost you.",
+        systemRole: "cost_of_goods_sold",
+      },
       { code: "6010", name: "Advertising and Marketing", subtype: "expense" },
       { code: "6020", name: "Bank and Merchant Fees", subtype: "expense" },
       { code: "6030", name: "Car and Truck", subtype: "expense" },

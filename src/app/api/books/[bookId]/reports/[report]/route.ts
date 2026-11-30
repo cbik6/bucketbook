@@ -92,22 +92,28 @@ export async function GET(
         ...pl.months.map((m) => centsCsv(l.columns?.[m] ?? 0)),
         centsCsv(l.totalCents),
       ];
+      const total = (label: string, cols: Record<string, number>, cents: number) => [
+        label,
+        "",
+        ...pl.months.map((m) => centsCsv(cols[m] ?? 0)),
+        centsCsv(cents),
+      ];
       rows = [
         ...classNote,
         head,
-        ...pl.lines.map(line),
-        [
-          "Total income",
-          "",
-          ...pl.months.map((m) => centsCsv(pl.incomeColumns[m] ?? 0)),
-          centsCsv(pl.incomeCents),
-        ],
-        [
-          "Total expenses",
-          "",
-          ...pl.months.map((m) => centsCsv(pl.expenseColumns[m] ?? 0)),
-          centsCsv(pl.expenseCents),
-        ],
+        ...pl.lines.filter((l) => l.type === "income").map(line),
+        total("Total income", pl.incomeColumns, pl.incomeCents),
+        ...(pl.hasCogs
+          ? [
+              ...pl.lines.filter((l) => l.cogs).map(line),
+              total("Total cost of goods sold", pl.cogsColumns, pl.cogsCents),
+              total("Gross profit", pl.grossProfitColumns, pl.grossProfitCents),
+            ]
+          : []),
+        ...pl.lines.filter((l) => l.type === "expense" && !(pl.hasCogs && l.cogs)).map(line),
+        pl.hasCogs
+          ? total("Total expenses", pl.operatingExpenseColumns, pl.operatingExpenseCents)
+          : total("Total expenses", pl.expenseColumns, pl.expenseCents),
         [
           "Net income",
           "",

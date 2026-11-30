@@ -3,7 +3,15 @@ import { z } from "zod";
 import { storeKey } from "@/lib/category-learner";
 import { recordAudit } from "../audit/record";
 import type { Database, DbOrTx } from "../db/client";
-import { accounts, documents, journalEntries, payeeMatches, payees, payments } from "../db/schema";
+import {
+  accounts,
+  documents,
+  items,
+  journalEntries,
+  payeeMatches,
+  payees,
+  payments,
+} from "../db/schema";
 import { NotFoundError, UserFacingError } from "../errors";
 
 /**
@@ -403,6 +411,10 @@ export async function mergePayees(
     // Invoices, bills and payments move too, with the customer and vendor details.
     await tx.update(documents).set({ payeeId: into.id }).where(eq(documents.payeeId, from.id));
     await tx.update(payments).set({ payeeId: into.id }).where(eq(payments.payeeId, from.id));
+    await tx
+      .update(items)
+      .set({ preferredVendorId: into.id })
+      .where(eq(items.preferredVendorId, from.id));
     await tx
       .update(payees)
       .set({

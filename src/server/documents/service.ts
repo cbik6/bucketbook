@@ -22,12 +22,16 @@ import {
   books,
   documentLines,
   documents,
+  items,
   journalEntries,
   paymentApplications,
   payments,
   payees,
+  stockMovements,
 } from "../db/schema";
 import { NotFoundError, UserFacingError, pgErrorInfo } from "../errors";
+import { checkLineItems } from "../inventory/service";
+import { documentMovesStock, syncDocumentStock } from "../inventory/stock";
 import { assertReconciledChangeConfirmed } from "../reconcile/service";
 import {
   checkLineClasses,
@@ -46,6 +50,11 @@ import {
  *   enter a bill       Dr each line's account           Cr Accounts Payable (total)
  *   payment received   Dr the bank account              Cr Accounts Receivable, per invoice
  *   payment made       Dr Accounts Payable, per bill    Cr the bank account
+ *
+ * A bill line with an inventory item debits the item's inventory account
+ * instead of an expense, and adds stock at the line's cost; an invoice line
+ * with one takes stock out, and its cost of goods sold is posted in a separate
+ * entry the stock ledger keeps (see ../inventory/stock.ts).
  *
  * Drafts post nothing. Editing a posted document saves a new version of its
  * entry; voiding it (or a payment) posts a reversal. Nothing is deleted.
@@ -82,6 +91,7 @@ const docLineSchema = z.object({
   unitPrice: z.string().max(30).default(""),
   accountId: z.string().default(""),
   classId: z.string().default(""),
+  itemId: z.string().default(""),
 });
 
 const documentSchema = z.object({
@@ -379,6 +389,7 @@ async function replaceLines(
       amountCents: l.amountCents,
       accountId: l.accountId,
       classId: l.classId,
+      itemId: l.itemId,
     })),
   );
 }
@@ -427,7 +438,10 @@ export async function createDocument(
       await loadBookForPosting(tx, bookId);
       const party = await loadParty(tx, bookId, kind, input.payeeId);
       const dueDate = dueDateFor(input);
-      if (parsed.length > 0) await checkLineAccounts(tx, bookId, parsed);
+      if (parsed.length > 0) {
+        await checkLineItems(tx, bookId, kind, parsed);
+        await checkLineAccounts(tx, bookId, parsed);
+      }
       let number = input.number;
       if (number) {
         await checkNumberFree(tx, bookId, kind, party.id, number);
@@ -505,6 +519,7 @@ async function postDocument(
     action: "approve",
     after: { number: doc.number, entryId: entry.id, totalCents },
   });
+  await syncDocumentStock(tx, actor, bookId, doc.id);
   return after!;
 }
 
@@ -537,6 +552,13 @@ export async function updateDocument(
       const party = await loadParty(tx, bookId, kind, input.payeeId);
       const dueDate = dueDateFor(input);
       if (parsed.length > 0) {
+        await checkLineItems(
+          tx,
+          bookId,
+          kind,
+          parsed,
+          beforeLines.map((l) => l.itemId),
+        );
         await checkLineAccounts(
           tx,
           bookId,
@@ -622,6 +644,13 @@ export async function updateDocument(
         memo: entryMemo(kind, number, input.memo),
         lines: postingLines(kind, number, controlId, parsed, totalCents),
       });
+      await syncDocumentStock(
+        tx,
+        actor,
+        bookId,
+        documentId,
+        beforeLines.map((l) => l.itemId),
+      );
       return after!;
     })
     .catch((err) => rethrowNumberClash(err, kind));
@@ -677,6 +706,13 @@ export async function voidDocument(
       );
     }
     const date = raw.voidDate || doc.issueDate;
+    const movesStock = await documentMovesStock(tx, documentId);
+    if (movesStock && date !== doc.issueDate) {
+      throw new UserFacingError(
+        `This ${label} moved inventory, so it's voided on its own date (${formatDate(doc.issueDate)}), as if it never happened. Later sales are recosted.`,
+        "voidDate",
+      );
+    }
     if (date < doc.issueDate) {
       throw new UserFacingError(
         `The void date can't be before the ${label}'s date (${formatDate(doc.issueDate)}).`,
@@ -709,6 +745,7 @@ export async function voidDocument(
       before: { status: doc.status },
       after: { status: "void", reversalEntryId: reversal.id, voidDate: date },
     });
+    if (movesStock) await syncDocumentStock(tx, actor, bookId, documentId);
     return after!;
   });
 }
@@ -1104,8 +1141,16 @@ export async function listDocuments(
 export type DocumentDetail = {
   doc: DocumentRow;
   payee: typeof payees.$inferSelect;
-  lines: (typeof documentLines.$inferSelect & { accountName: string })[];
+  lines: (typeof documentLines.$inferSelect & {
+    accountName: string;
+    itemName: string | null;
+    itemType: string | null;
+    /** What the line's stock cost (a sale's cost of goods sold), when it moved stock. */
+    stockCostCents: number | null;
+  })[];
   entryNumber: number | null;
+  /** The cost of goods sold entry of an invoice with inventory items. */
+  inventoryEntry: { id: string; entryNumber: number; reversed: boolean } | null;
   voidEntry: { id: string; entryNumber: number; entryDate: string } | null;
   payments: {
     id: string;
@@ -1135,11 +1180,28 @@ export async function getDocument(
   if (!doc) return null;
   const [payee] = await db.select().from(payees).where(eq(payees.id, doc.payeeId));
   const lines = await db
-    .select({ line: documentLines, accountName: accounts.name })
+    .select({
+      line: documentLines,
+      accountName: accounts.name,
+      itemName: items.name,
+      itemType: items.type,
+      stockCostCents: stockMovements.costCents,
+    })
     .from(documentLines)
     .innerJoin(accounts, eq(accounts.id, documentLines.accountId))
+    .leftJoin(items, eq(items.id, documentLines.itemId))
+    .leftJoin(stockMovements, eq(stockMovements.documentLineId, documentLines.id))
     .where(eq(documentLines.documentId, documentId))
     .orderBy(asc(documentLines.lineNumber));
+  const inventoryEntry = doc.inventoryEntryId
+    ? (
+        await db.execute<{ id: string; entry_number: number; reversed: boolean }>(sql`
+          select e.id, e.entry_number,
+                 exists (select 1 from journal_entries r where r.reverses_entry_id = e.id) as reversed
+          from journal_entries e where e.id = ${doc.inventoryEntryId}
+        `)
+      ).rows[0]
+    : undefined;
   const [entry] = doc.entryId
     ? await db
         .select({ entryNumber: journalEntries.entryNumber })
@@ -1186,8 +1248,21 @@ export async function getDocument(
   return {
     doc,
     payee: payee!,
-    lines: lines.map((l) => ({ ...l.line, accountName: l.accountName })),
+    lines: lines.map((l) => ({
+      ...l.line,
+      accountName: l.accountName,
+      itemName: l.itemName,
+      itemType: l.itemType,
+      stockCostCents: l.stockCostCents,
+    })),
     entryNumber: entry?.entryNumber ?? null,
+    inventoryEntry: inventoryEntry
+      ? {
+          id: inventoryEntry.id,
+          entryNumber: Number(inventoryEntry.entry_number),
+          reversed: Boolean(inventoryEntry.reversed),
+        }
+      : null,
     voidEntry: voidEntry ?? null,
     payments: pays.rows.map((p) => ({
       id: p.id,

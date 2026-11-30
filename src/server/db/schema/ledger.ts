@@ -33,6 +33,9 @@ import { inList } from "./sql-helpers";
  * invoice: an invoice you issued (debits Accounts Receivable, credits income).
  * bill: a bill you entered (debits expenses, credits Accounts Payable).
  * payment: money received on invoices or paid on bills, against a bank account.
+ * inventory: what inventory items cost: the cost of goods sold on an invoice,
+ * an inventory adjustment, or opening stock. Kept by the app from the stock
+ * ledger (stock_movements), never typed.
  */
 export const ENTRY_KINDS = [
   "manual",
@@ -45,6 +48,7 @@ export const ENTRY_KINDS = [
   "invoice",
   "bill",
   "payment",
+  "inventory",
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 

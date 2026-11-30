@@ -52,19 +52,22 @@ describe("creating a book from a template", () => {
         .filter((r) => r.systemRole)
         .map((r) => r.systemRole)
         .sort();
-      // Business books also get Receivable and Payable, for invoices and bills.
+      // Business books also get Receivable and Payable, for invoices and bills, and
+      // Inventory Asset and Cost of Goods Sold, for inventory items.
       const business = template === "small_business";
       expect(roles).toEqual(
         business
           ? [
               "accounts_payable",
               "accounts_receivable",
+              "cost_of_goods_sold",
+              "inventory_asset",
               "opening_balance_equity",
               "retained_earnings",
             ]
           : ["opening_balance_equity", "retained_earnings"],
       );
-      expect(rows.filter((r) => r.isSystem)).toHaveLength(business ? 4 : 2);
+      expect(rows.filter((r) => r.isSystem)).toHaveLength(business ? 6 : 2);
       expect(book.invoicesEnabled).toBe(business);
 
       // Children keep their parent's type.

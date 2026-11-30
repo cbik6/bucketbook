@@ -16,7 +16,6 @@ import type { Database, DbOrTx } from "../db/client";
 import {
   accounts,
   attachments,
-  simplefinConnections,
   bankRules,
   bankTransactions,
   bookCounterparts,
@@ -27,6 +26,9 @@ import {
   csvPresets,
   documentLines,
   documents,
+  inventoryAdjustmentLines,
+  inventoryAdjustments,
+  items,
   journalEntries,
   journalEntryVersions,
   journalLines,
@@ -35,6 +37,8 @@ import {
   payments,
   reconciliationItems,
   reconciliations,
+  simplefinConnections,
+  stockMovements,
 } from "../db/schema";
 import { getEnv } from "../env";
 import { ForbiddenError, NotFoundError, UserFacingError } from "../errors";
@@ -375,10 +379,14 @@ export async function deleteBook(
     await tx
       .delete(bookCounterparts)
       .where(or(eq(bookCounterparts.bookId, bookId), eq(bookCounterparts.otherBookId, bookId)));
+    await tx.delete(stockMovements).where(eq(stockMovements.bookId, bookId));
+    await tx.delete(inventoryAdjustmentLines).where(eq(inventoryAdjustmentLines.bookId, bookId));
+    await tx.delete(inventoryAdjustments).where(eq(inventoryAdjustments.bookId, bookId));
     await tx.delete(paymentApplications).where(eq(paymentApplications.bookId, bookId));
     await tx.delete(payments).where(eq(payments.bookId, bookId));
     await tx.delete(documentLines).where(eq(documentLines.bookId, bookId));
     await tx.delete(documents).where(eq(documents.bookId, bookId));
+    await tx.delete(items).where(eq(items.bookId, bookId));
     await tx.delete(journalLines).where(eq(journalLines.bookId, bookId));
     const entries = tx
       .select({ id: journalEntries.id })

@@ -118,13 +118,22 @@ async function nextEntryNumber(tx: DbOrTx, bookId: string): Promise<number> {
  * lines. When the book keeps parent accounts as headings, a parent is refused
  * unless it is in `allowParents` (opening balances, or a line an edited entry
  * already had). A line's class must be in the book and not archived, unless it
- * is in `allowClasses` (a class an edited entry already had).
+ * is in `allowClasses` (a class an edited entry already had). Inventory asset
+ * accounts only move with items (bills, invoices and inventory adjustments), so
+ * they are refused unless in `allowInventory` (an account an edited entry already
+ * had), or "all" for entries the app keeps itself. An archived account is
+ * refused unless `allowArchived` names it.
  */
 export async function validateLines(
   tx: DbOrTx,
   bookId: string,
   lines: DraftLine[],
-  options: { allowParents?: "all" | string[]; allowClasses?: (string | null)[] } = {},
+  options: {
+    allowParents?: "all" | string[];
+    allowClasses?: (string | null)[];
+    allowInventory?: "all" | string[];
+    allowArchived?: string[];
+  } = {},
 ): Promise<ParsedLine[]> {
   const { parsed, problems, debitTotal, creditTotal } = parseDraftLines(lines);
   if (problems.length > 0) {
@@ -153,10 +162,11 @@ export async function validateLines(
     .from(accounts)
     .where(and(eq(accounts.bookId, bookId), inArray(accounts.id, ids)));
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const allowArchived = new Set(options.allowArchived ?? []);
   parsed.forEach((l, i) => {
     const a = byId.get(l.accountId);
     if (!a) throw new UserFacingError(`Line ${i + 1}: that account isn't in this book.`, "lines");
-    if (a.archivedAt) {
+    if (a.archivedAt && !allowArchived.has(a.id)) {
       throw new UserFacingError(`Line ${i + 1}: ${a.name} is archived. Restore it first.`, "lines");
     }
     if (!a.allowsPosting) {
@@ -179,7 +189,43 @@ export async function validateLines(
     });
   }
   await checkLineClasses(tx, bookId, parsed, options.allowClasses ?? []);
+  if (options.allowInventory !== "all") {
+    const inventory = await inventoryAccountIds(tx, bookId, ids);
+    const allowed = new Set(options.allowInventory ?? []);
+    parsed.forEach((l, i) => {
+      if (inventory.has(l.accountId) && !allowed.has(l.accountId)) {
+        throw new UserFacingError(
+          `Line ${i + 1}: ${byId.get(l.accountId)!.name} holds what your inventory items cost, so it changes only with bills, invoices and inventory adjustments. Use an inventory adjustment instead.`,
+          "lines",
+        );
+      }
+    });
+  }
   return parsed;
+}
+
+/**
+ * Of these accounts, the ones that hold inventory: the Inventory Asset system
+ * account and any account an item keeps its stock in. Only the stock ledger
+ * posts to them, so their balance always equals the inventory valuation.
+ */
+export async function inventoryAccountIds(
+  tx: DbOrTx,
+  bookId: string,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const result = await tx.execute<{ id: string }>(sql`
+    select a.id from accounts a
+    where a.book_id = ${bookId}
+      and a.id in (${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})
+      and (a.system_role = 'inventory_asset'
+           or exists (select 1 from items i where i.inventory_account_id = a.id))
+  `);
+  return new Set(result.rows.map((r) => r.id));
 }
 
 /** Each line's class must be one of this book's classes, and not archived. */
@@ -436,7 +482,13 @@ export async function editEntry(
       );
     }
     if (!allowKinds.includes(entry.kind as EntryKind)) {
-      throw new UserFacingError("Change opening balances from the Opening balances screen.");
+      throw new UserFacingError(
+        entry.kind === "opening_balance"
+          ? "Change opening balances from the Opening balances screen."
+          : entry.kind === "inventory"
+            ? "This entry posts what inventory cost, kept in step with the stock ledger. Change the invoice or inventory adjustment it belongs to instead."
+            : "Change this entry from the invoice, bill or payment it belongs to.",
+      );
     }
     if (reversedBy) {
       throw new UserFacingError(
@@ -450,6 +502,13 @@ export async function editEntry(
 
 /** Entries that belong to an invoice, bill or payment, changed only from that page. */
 export const DOCUMENT_ENTRY_KINDS: readonly EntryKind[] = ["invoice", "bill", "payment"];
+
+/**
+ * Entries the app keeps from somewhere else: documents and payments, and the
+ * cost of inventory (kept from the stock ledger). They aren't edited or
+ * reversed from the journal.
+ */
+export const APP_KEPT_ENTRY_KINDS: readonly EntryKind[] = [...DOCUMENT_ENTRY_KINDS, "inventory"];
 
 type ReverseInput = { entryDate?: string; memo?: string; confirmReconciled?: boolean };
 
@@ -489,11 +548,13 @@ export async function reverseEntryInTx(
     .safeParse(raw);
   if (!parsed.success) throw new UserFacingError(parsed.error.issues[0]!.message, "entryDate");
   const { entry, reversedBy } = await loadEntryForChange(tx, bookId, entryId);
-  if (!options.forDocument && DOCUMENT_ENTRY_KINDS.includes(entry.kind as EntryKind)) {
+  if (!options.forDocument && APP_KEPT_ENTRY_KINDS.includes(entry.kind as EntryKind)) {
     throw new UserFacingError(
       entry.kind === "payment"
         ? "This entry records a payment. Void the payment from its invoice or bill instead, so the balance due stays right."
-        : `This entry posts ${entry.kind === "invoice" ? "an invoice" : "a bill"}. Void it from the ${entry.kind} page instead.`,
+        : entry.kind === "inventory"
+          ? "This entry posts what inventory cost, kept in step with the stock ledger. Change or void the invoice or inventory adjustment it belongs to instead."
+          : `This entry posts ${entry.kind === "invoice" ? "an invoice" : "a bill"}. Void it from the ${entry.kind} page instead.`,
     );
   }
   if (entry.kind === "reversal") {
@@ -1110,23 +1171,31 @@ export async function reviseDocumentEntryInTx(
   bookId: string,
   entryId: string,
   input: { entryDate: string; payee: string | null; memo: string | null; lines: ParsedLine[] },
+  options: { changeNote?: string } = {},
 ) {
   const result = await tx.execute<{ start_date: string }>(
     sql`select start_date::text as start_date from books where id = ${bookId}`,
   );
   const book = { id: bookId, startDate: result.rows[0]!.start_date };
-  return editEntryInTx(tx, actor, book, entryId, {
-    entryDate: input.entryDate,
-    payee: input.payee,
-    memo: input.memo,
-    lines: input.lines.map((l) => ({
-      accountId: l.accountId,
-      debit: l.debitCents ? centsText(l.debitCents) : "",
-      credit: l.creditCents ? centsText(l.creditCents) : "",
-      memo: l.memo ?? "",
-      classId: l.classId ?? "",
-    })),
-  });
+  return editEntryInTx(
+    tx,
+    actor,
+    book,
+    entryId,
+    {
+      entryDate: input.entryDate,
+      payee: input.payee,
+      memo: input.memo,
+      lines: input.lines.map((l) => ({
+        accountId: l.accountId,
+        debit: l.debitCents ? centsText(l.debitCents) : "",
+        credit: l.creditCents ? centsText(l.creditCents) : "",
+        memo: l.memo ?? "",
+        classId: l.classId ?? "",
+      })),
+    },
+    { appKept: true, changeNote: options.changeNote },
+  );
 }
 
 async function editEntryInTx(
@@ -1135,13 +1204,19 @@ async function editEntryInTx(
   book: { id: string; startDate: string },
   entryId: string,
   input: EntryInput,
+  options: { appKept?: boolean; changeNote?: string } = {},
 ) {
   const { entry } = await loadEntryForChange(tx, book.id, entryId);
   const beforeLines = await currentLines(tx, entryId, entry.currentVersion);
   // A parent the entry already used stays allowed, so older entries can still be edited.
+  // Entries the app keeps (documents, inventory) may post to inventory accounts, and
+  // keep an account that was archived since.
+  const kept = beforeLines.map((b) => b.accountId);
   const lines = await validateLines(tx, book.id, input.lines, {
-    allowParents: beforeLines.map((b) => b.accountId),
+    allowParents: kept,
     allowClasses: beforeLines.map((b) => b.classId),
+    allowInventory: options.appKept ? "all" : kept,
+    allowArchived: options.appKept ? kept : [],
   });
   await assertBankLinksKept(tx, entryId, lines);
   // A payee typed here joins the Payees list; one left as it was keeps its link.
@@ -1182,7 +1257,7 @@ async function editEntryInTx(
     entryDate: input.entryDate,
     payee,
     memo: input.memo,
-    changeNote: "Edited",
+    changeNote: options.changeNote ?? "Edited",
     lines,
   });
   const [after] = await tx

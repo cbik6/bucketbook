@@ -58,6 +58,8 @@ describe.each(BOOK_TEMPLATES)("%s template", (id) => {
       unrealized_gains: "equity",
       accounts_receivable: "asset",
       accounts_payable: "liability",
+      inventory_asset: "asset",
+      cost_of_goods_sold: "expense",
     } as const satisfies Record<(typeof SYSTEM_ROLES)[number], AccountType>;
     for (const role of SYSTEM_ROLES) {
       const matches = all.filter(({ a }) => a.systemRole === role);
@@ -74,6 +76,8 @@ describe.each(BOOK_TEMPLATES)("%s template", (id) => {
     const business = id === "small_business";
     expect(roles.includes("accounts_receivable")).toBe(business);
     expect(roles.includes("accounts_payable")).toBe(business);
+    expect(roles.includes("inventory_asset")).toBe(business);
+    expect(roles.includes("cost_of_goods_sold")).toBe(business);
   });
 
   it("has unique sibling names (case-insensitive), as the database requires", () => {

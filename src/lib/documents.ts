@@ -85,6 +85,8 @@ export type DraftDocLine = {
   accountId: string;
   /** The line's class, when the book tracks classes ("" or absent for none). */
   classId?: string;
+  /** The product or service on the line ("" or absent for a free-text line). */
+  itemId?: string;
 };
 
 export type ParsedDocLine = {
@@ -94,10 +96,11 @@ export type ParsedDocLine = {
   amountCents: number;
   accountId: string;
   classId: string | null;
+  itemId: string | null;
 };
 
 export function isBlankDocLine(l: DraftDocLine): boolean {
-  return !l.description.trim() && !l.unitPrice.trim() && !l.accountId;
+  return !l.description.trim() && !l.unitPrice.trim() && !l.accountId && !l.itemId;
 }
 
 /** Parses typed lines, skipping blank ones; problems are reported by line number. */
@@ -144,6 +147,7 @@ export function parseDocLines(lines: DraftDocLine[]): {
       amountCents,
       accountId: l.accountId,
       classId: l.classId || null,
+      itemId: l.itemId || null,
     });
   });
   return { parsed, problems, totalCents: total };

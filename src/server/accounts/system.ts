@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AccountType, SystemRole } from "@/lib/account-types";
 import type { DbOrTx } from "../db/client";
 import { accounts } from "../db/schema";
@@ -38,6 +38,18 @@ const DEFAULTS: Record<
     subtype: "other_current_liability",
     description: "What you owe vendors on unpaid bills.",
   },
+  inventory_asset: {
+    name: "Inventory Asset",
+    type: "asset",
+    subtype: "other_current_asset",
+    description: "What the stock you have on hand cost.",
+  },
+  cost_of_goods_sold: {
+    name: "Cost of Goods Sold",
+    type: "expense",
+    subtype: "cost_of_goods_sold",
+    description: "What the inventory you sold cost you.",
+  },
 };
 
 /** The book's account for a system role, created the first time it is needed. */
@@ -63,6 +75,23 @@ export async function systemAccount(tx: DbOrTx, bookId: string, role: SystemRole
     .onConflictDoNothing()
     .returning({ id: accounts.id });
   if (row) return row.id;
+  // Books from the Small Business template before 0021 already have a top-level
+  // Cost of Goods Sold account: give it the role rather than making a second one.
+  const [adopt] = await tx
+    .update(accounts)
+    .set({ systemRole: role, isSystem: true })
+    .where(
+      and(
+        eq(accounts.bookId, bookId),
+        isNull(accounts.systemRole),
+        isNull(accounts.parentAccountId),
+        eq(accounts.type, d.type),
+        eq(accounts.subtype, d.subtype),
+        sql`lower(${accounts.name}) = lower(${d.name})`,
+      ),
+    )
+    .returning({ id: accounts.id });
+  if (adopt) return adopt.id;
   const [again] = await tx
     .select({ id: accounts.id })
     .from(accounts)
