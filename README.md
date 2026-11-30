@@ -29,6 +29,8 @@ your real bank accounts, running on your own server.
   amortization schedule (payments split into principal and interest for you), budget by
   month, and read Profit and Loss, Balance Sheet, Budget vs. Actuals, bucket, spending
   and net worth reports, all with drill-down and CSV export.
+- **Classes.** Tag lines with a rental property, a location or a department and read
+  the Profit and Loss for each one, or with a column per class.
 - **Multiple books, multiple people.** Keep your household and each business separate,
   and invite others with an Owner, Editor or Viewer role in each book.
 - **Your data, your server.** Plain Postgres with readable table names, installable on
@@ -318,6 +320,29 @@ Both check the rows against the statement: enter its beginning and ending balanc
 fills them in when it prints them) and Import shows whether the rows add up, and which
 row is likely wrong when they don't.
 
+## Classes
+
+Classes slice a book across its accounts, the way QuickBooks classes do: each rental
+property, location, department or product line can have its own Profit and Loss while
+sharing one chart of accounts.
+
+- Turn on **Book settings > Classes** (owners). Until then nothing about classes shows.
+- Add classes on **Setup > Classes**. A class can sit inside another, like each unit
+  under its building; filtering by the building then includes its units.
+- Pick a class on each line of a journal entry, on the category or each split line when
+  you add a bank transaction in For review, or let a rule pick it. A class belongs to
+  one line, so a split can put each part in a different class.
+- **Reports > Profit and Loss by class** shows a column per class (sub-classes roll up
+  into their parent), an Unclassified column and a Total that matches the plain report.
+  Filter to one class to see a column for each class inside it. The Profit and Loss,
+  Spending trends, the general ledger and account registers all take a class filter.
+- Book settings can also point out income and expense lines without a class, as a
+  reminder only.
+
+A line's class is part of the posted line: changing it saves a new version of the entry,
+and a reversal copies each line's class so the two cancel class by class. Merging two
+classes is the one change that moves lines in place, every version included.
+
 ## People
 
 The person who sets up Bucketbook is its admin. Admins manage people from **People** in
@@ -340,8 +365,8 @@ always keeps at least one owner, and the install always keeps at least one admin
 ## Querying your books with SQL
 
 The database uses plain, readable names. The `ledger_lines` view has one row per posted
-line with its date, entry number, memo and `net_cents` (debit minus credit), so a trial
-balance is one query:
+line with its date, entry number, memo, `class_id` and `net_cents` (debit minus credit),
+so a trial balance is one query:
 
 ```sql
 select a.name, sum(l.net_cents) / 100.0 as balance
