@@ -7,6 +7,8 @@ export type DraftLine = {
   debit: string;
   credit: string;
   memo: string;
+  /** The line's class, when the book tracks classes ("" or absent for none). */
+  classId?: string;
 };
 
 export type ParsedLine = {
@@ -14,6 +16,8 @@ export type ParsedLine = {
   debitCents: number;
   creditCents: number;
   memo: string | null;
+  /** The line's class, when it has one. */
+  classId?: string | null;
 };
 
 export type LineProblem = {
@@ -85,6 +89,7 @@ export function parseDraftLines(lines: DraftLine[]): {
       debitCents,
       creditCents,
       memo: l.memo.trim() || null,
+      ...(l.classId ? { classId: l.classId } : {}),
     });
   });
 

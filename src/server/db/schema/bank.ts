@@ -20,6 +20,7 @@ import {
 import { accounts } from "./accounts";
 import { users } from "./auth";
 import { books } from "./books";
+import { classes } from "./classes";
 import { journalEntries } from "./ledger";
 import { inList } from "./sql-helpers";
 
@@ -205,6 +206,8 @@ export const bankTransactions = pgTable(
     suggestedMemo: text("suggested_memo"),
     suggestedTransfer: boolean("suggested_transfer").notNull().default(false),
     suggestedRuleId: uuid("suggested_rule_id"),
+    /** The class a rule suggests, when the book tracks classes. */
+    suggestedClassId: uuid("suggested_class_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -222,6 +225,11 @@ export const bankTransactions = pgTable(
       name: "bank_transactions_entry_fk",
       columns: [t.bookId, t.entryId],
       foreignColumns: [journalEntries.bookId, journalEntries.id],
+    }),
+    foreignKey({
+      name: "bank_transactions_suggested_class_fk",
+      columns: [t.bookId, t.suggestedClassId],
+      foreignColumns: [classes.bookId, classes.id],
     }),
     foreignKey({
       name: "bank_transactions_duplicate_fk",

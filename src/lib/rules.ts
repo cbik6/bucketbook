@@ -82,9 +82,11 @@ export const ruleActionsSchema = z
     payee: z.string().trim().max(200).nullish(),
     memo: z.string().trim().max(500).nullish(),
     transfer: z.boolean().default(false),
+    /** The class to put on the category line, when the book tracks classes. */
+    classId: uuid.nullish(),
   })
   .refine(
-    (a) => a.offsetAccountId || a.bucketAccountId || a.payee || a.memo || a.transfer,
+    (a) => a.offsetAccountId || a.bucketAccountId || a.payee || a.memo || a.transfer || a.classId,
     "Pick at least one thing for the rule to do.",
   );
 
@@ -112,6 +114,7 @@ export type Suggestion = {
   payee: string | null;
   memo: string | null;
   transfer: boolean;
+  classId: string | null;
   /** The highest-priority rule that matched. */
   ruleId: string | null;
 };
@@ -122,6 +125,7 @@ const EMPTY: Suggestion = {
   payee: null,
   memo: null,
   transfer: false,
+  classId: null,
   ruleId: null,
 };
 
@@ -187,6 +191,7 @@ export function evaluateRules(rules: Rule[], subject: RuleSubject): Suggestion {
     if (a.payee && !out.payee) out.payee = a.payee;
     if (a.memo && !out.memo) out.memo = a.memo;
     if (a.transfer) out.transfer = true;
+    if (a.classId && !out.classId) out.classId = a.classId;
   }
   return out;
 }

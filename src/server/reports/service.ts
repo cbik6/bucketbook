@@ -2,8 +2,10 @@ import { and, asc, eq, gte, lte } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { type AccountType, NORMAL_BALANCE } from "@/lib/account-types";
 import { goalProgress } from "@/lib/buckets";
+import { type ClassColumn, type ClassLike, classColumns } from "@/lib/classes";
 import type { DbOrTx } from "../db/client";
-import { accounts, budgets } from "../db/schema";
+import { accounts, budgets, classes } from "../db/schema";
+import { type ClassScope, classCondition } from "../ledger/queries";
 
 /**
  * Reports read the `ledger_lines` view (current lines only). Amounts are
@@ -32,23 +34,39 @@ export type ReportLine = {
   hasChildren: boolean;
 };
 
-/** Net (debits minus credits) per account, optionally within dates and split by month. */
+/**
+ * Net (debits minus credits) per account, optionally within dates and a class
+ * scope, and split by month or by class.
+ */
 async function netByAccount(
   db: DbOrTx,
   bookId: string,
-  range: { from?: string; to?: string },
-  byMonth = false,
+  range: { from?: string; to?: string; classScope?: ClassScope },
+  split: "month" | "class" | false = false,
 ) {
   const filters = [sql`book_id = ${bookId}`];
   if (range.from) filters.push(sql`entry_date >= ${range.from}`);
   if (range.to) filters.push(sql`entry_date <= ${range.to}`);
-  const month = byMonth ? sql`to_char(entry_date, 'YYYY-MM')` : sql`''`;
-  const result = await db.execute<{ account_id: string; month: string; net: string }>(sql`
-    select account_id, ${month} as month, sum(net_cents)::text as net
+  const byClass = classCondition(range.classScope);
+  if (byClass) filters.push(byClass);
+  const month = split === "month" ? sql`to_char(entry_date, 'YYYY-MM')` : sql`''`;
+  const classId = split === "class" ? sql`class_id` : sql`null::uuid`;
+  const result = await db.execute<{
+    account_id: string;
+    month: string;
+    class_id: string | null;
+    net: string;
+  }>(sql`
+    select account_id, ${month} as month, ${classId} as class_id, sum(net_cents)::text as net
     from ledger_lines where ${sql.join(filters, sql` and `)}
-    group by 1, 2
+    group by 1, 2, 3
   `);
-  return result.rows.map((r) => ({ accountId: r.account_id, month: r.month, net: Number(r.net) }));
+  return result.rows.map((r) => ({
+    accountId: r.account_id,
+    month: r.month,
+    classId: r.class_id,
+    net: Number(r.net),
+  }));
 }
 
 /** Builds report lines for the given account types in chart order with rollups. */
@@ -119,15 +137,47 @@ export function monthsBetween(from: string, to: string): string[] {
   return out;
 }
 
+/**
+ * Profit and Loss for a range. `classScope` limits it to a class (with its
+ * sub-classes) or to lines without one. `monthly` adds a column per month;
+ * `byClass` instead adds a column per class (see classColumns): the class
+ * columns always add up to the Total column.
+ */
 export async function profitAndLoss(
   db: DbOrTx,
   bookId: string,
   range: { from: string; to: string },
-  options: { monthly?: boolean } = {},
+  options: {
+    monthly?: boolean;
+    classScope?: ClassScope;
+    /** Split into class columns; the class filtered to, if any, sets which ones. */
+    byClass?: { filterId: string | null; classes?: ClassLike[] };
+  } = {},
 ) {
   const all = await db.select().from(accounts).where(eq(accounts.bookId, bookId));
-  const rows = await netByAccount(db, bookId, range, options.monthly);
+  const split = options.byClass ? "class" : options.monthly ? "month" : false;
+  const rows = await netByAccount(db, bookId, { ...range, classScope: options.classScope }, split);
   const typeOf = new Map(all.map((a) => [a.id, a.type]));
+  let classCols: ClassColumn[] = [];
+  let classKey: (classId: string | null) => string | null = () => null;
+  let classList: ClassLike[] = [];
+  if (options.byClass) {
+    classList =
+      options.byClass.classes ??
+      (await db
+        .select({
+          id: classes.id,
+          name: classes.name,
+          parentClassId: classes.parentClassId,
+          sortOrder: classes.sortOrder,
+          archivedAt: classes.archivedAt,
+        })
+        .from(classes)
+        .where(eq(classes.bookId, bookId)));
+    const plan = classColumns(classList, options.byClass.filterId);
+    classCols = plan.columns;
+    classKey = plan.key;
+  }
   const amounts = new Map<string, number>();
   const columns = new Map<string, Map<string, number>>();
   for (const r of rows) {
@@ -135,19 +185,30 @@ export async function profitAndLoss(
     if (type !== "income" && type !== "expense") continue;
     const v = natural(type, r.net);
     amounts.set(r.accountId, (amounts.get(r.accountId) ?? 0) + v);
-    if (options.monthly) {
+    const key = split === "month" ? r.month : split === "class" ? classKey(r.classId) : null;
+    if (key !== null) {
       const m = columns.get(r.accountId) ?? new Map<string, number>();
-      m.set(r.month, (m.get(r.month) ?? 0) + v);
+      m.set(key, (m.get(key) ?? 0) + v);
       columns.set(r.accountId, m);
     }
   }
-  const lines = buildLines(
-    all,
-    ["income", "expense"],
-    amounts,
-    options.monthly ? columns : undefined,
-  );
-  const months = options.monthly ? monthsBetween(range.from, range.to) : [];
+  const lines = buildLines(all, ["income", "expense"], amounts, split ? columns : undefined);
+  if (split === "class") {
+    // Archived classes and Unclassified only get a column when they have amounts.
+    const used = new Set(
+      [...columns.values()].flatMap((m) => [...m].filter(([, v]) => v !== 0).map(([k]) => k)),
+    );
+    const archived = new Set(classList.filter((c) => c.archivedAt).map((c) => c.id));
+    classCols = classCols.filter(
+      (c) => used.has(c.key) || (c.key !== "none" && !archived.has(c.key)),
+    );
+  }
+  const months =
+    split === "month"
+      ? monthsBetween(range.from, range.to)
+      : split === "class"
+        ? classCols.map((c) => c.key)
+        : [];
   const top = (type: AccountType) => lines.filter((l) => l.type === type && l.depth === 0);
   const sum = (ls: ReportLine[]) => ls.reduce((n, l) => n + l.totalCents, 0);
   const sumCols = (ls: ReportLine[]) =>
@@ -158,7 +219,10 @@ export async function profitAndLoss(
   const expenseCols = sumCols(top("expense"));
   return {
     lines,
+    /** Column keys: months (YYYY-MM), or class ids and "none" when split by class. */
     months,
+    /** The class columns' labels, in order, when split by class. */
+    classColumns: classCols,
     incomeCents: income,
     expenseCents: expense,
     netIncomeCents: income - expense,
@@ -326,13 +390,17 @@ export async function bucketSummary(
   }));
 }
 
-/** Monthly spending by top-level expense account. */
+/** Monthly spending by top-level expense account, optionally for one class. */
 export async function spendingByMonth(
   db: DbOrTx,
   bookId: string,
   range: { from: string; to: string },
+  options: { classScope?: ClassScope } = {},
 ) {
-  const pl = await profitAndLoss(db, bookId, range, { monthly: true });
+  const pl = await profitAndLoss(db, bookId, range, {
+    monthly: true,
+    classScope: options.classScope,
+  });
   const tops = pl.lines.filter((l) => l.type === "expense" && l.depth === 0 && l.totalCents !== 0);
   return {
     months: pl.months,

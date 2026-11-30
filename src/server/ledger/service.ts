@@ -16,6 +16,7 @@ import {
   accounts,
   bankTransactions,
   books,
+  classes,
   journalEntries,
   journalEntryVersions,
   journalLines,
@@ -42,6 +43,7 @@ const draftLine = z.object({
   debit: z.string().default(""),
   credit: z.string().default(""),
   memo: z.string().max(500, "Keep line memos under 500 characters.").default(""),
+  classId: z.string().default(""),
 });
 
 const optionalText = (max: number, label: string) =>
@@ -115,13 +117,14 @@ async function nextEntryNumber(tx: DbOrTx, bookId: string): Promise<number> {
  * Checks the lines balance and every account can take postings. Returns clean
  * lines. When the book keeps parent accounts as headings, a parent is refused
  * unless it is in `allowParents` (opening balances, or a line an edited entry
- * already had).
+ * already had). A line's class must be in the book and not archived, unless it
+ * is in `allowClasses` (a class an edited entry already had).
  */
 export async function validateLines(
   tx: DbOrTx,
   bookId: string,
   lines: DraftLine[],
-  options: { allowParents?: "all" | string[] } = {},
+  options: { allowParents?: "all" | string[]; allowClasses?: (string | null)[] } = {},
 ): Promise<ParsedLine[]> {
   const { parsed, problems, debitTotal, creditTotal } = parseDraftLines(lines);
   if (problems.length > 0) {
@@ -175,7 +178,39 @@ export async function validateLines(
       }
     });
   }
+  await checkLineClasses(tx, bookId, parsed, options.allowClasses ?? []);
   return parsed;
+}
+
+/** Each line's class must be one of this book's classes, and not archived. */
+async function checkLineClasses(
+  tx: DbOrTx,
+  bookId: string,
+  parsed: ParsedLine[],
+  allow: (string | null)[],
+) {
+  const ids = [...new Set(parsed.map((l) => l.classId).filter((v): v is string => Boolean(v)))];
+  if (ids.length === 0) return;
+  const valid = ids.filter((id) => z.uuid().safeParse(id).success);
+  const rows = valid.length
+    ? await tx
+        .select({ id: classes.id, name: classes.name, archivedAt: classes.archivedAt })
+        .from(classes)
+        .where(and(eq(classes.bookId, bookId), inArray(classes.id, valid)))
+    : [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const allowed = new Set(allow.filter(Boolean));
+  parsed.forEach((l, i) => {
+    if (!l.classId) return;
+    const c = byId.get(l.classId);
+    if (!c) throw new UserFacingError(`Line ${i + 1}: that class isn't in this book.`, "lines");
+    if (c.archivedAt && !allowed.has(c.id)) {
+      throw new UserFacingError(
+        `Line ${i + 1}: the class ${c.name} is archived. Restore it on the Classes page first.`,
+        "lines",
+      );
+    }
+  });
 }
 
 /**
@@ -240,6 +275,7 @@ async function insertVersion(
       debitCents: l.debitCents,
       creditCents: l.creditCents,
       memo: l.memo,
+      classId: l.classId ?? null,
     })),
   );
 }
@@ -453,11 +489,13 @@ export async function reverseEntry(
       );
     }
     const original = await currentLines(tx, entryId, entry.currentVersion);
+    // Each line keeps its class, so the reversal cancels the original class by class.
     const lines: ParsedLine[] = original.map((l) => ({
       accountId: l.accountId,
       debitCents: l.creditCents,
       creditCents: l.debitCents,
       memo: l.memo,
+      classId: l.classId,
     }));
     const memo =
       parsed.data.memo ||
@@ -1046,6 +1084,7 @@ async function editEntryInTx(
   // A parent the entry already used stays allowed, so older entries can still be edited.
   const lines = await validateLines(tx, book.id, input.lines, {
     allowParents: beforeLines.map((b) => b.accountId),
+    allowClasses: beforeLines.map((b) => b.classId),
   });
   await assertBankLinksKept(tx, entryId, lines);
   // A payee typed here joins the Payees list; one left as it was keeps its link.
@@ -1069,7 +1108,8 @@ async function editEntryInTx(
         b.accountId === lines[i]!.accountId &&
         b.debitCents === lines[i]!.debitCents &&
         b.creditCents === lines[i]!.creditCents &&
-        (b.memo ?? null) === lines[i]!.memo,
+        (b.memo ?? null) === lines[i]!.memo &&
+        (b.classId ?? null) === (lines[i]!.classId ?? null),
     );
   if (same) return { entry, changed: false };
   const version = entry.currentVersion + 1;
@@ -1212,6 +1252,7 @@ export type EntryDetail = {
     debitCents: number;
     creditCents: number;
     memo: string | null;
+    classId: string | null;
   }[];
   versions: {
     version: number;
@@ -1268,6 +1309,7 @@ export async function getEntryDetail(
       debitCents: journalLines.debitCents,
       creditCents: journalLines.creditCents,
       memo: journalLines.memo,
+      classId: journalLines.classId,
     })
     .from(journalLines)
     .innerJoin(accounts, eq(accounts.id, journalLines.accountId))

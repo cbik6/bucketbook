@@ -115,6 +115,7 @@ describe("migrations", () => {
       "books",
       "bucket_rules",
       "budgets",
+      "classes",
       "csv_presets",
       "invitations",
       "journal_entries",
