@@ -31,6 +31,9 @@ your real bank accounts, running on your own server.
   and net worth reports, all with drill-down and CSV export.
 - **Classes.** Tag lines with a rental property, a location or a department and read
   the Profit and Loss for each one, or with a column per class.
+- **Invoices and bills.** Bill customers, enter vendors' bills, and match the payments
+  that arrive through the bank, with A/R and A/P aging and a cash or accrual switch on
+  the reports.
 - **Multiple books, multiple people.** Keep your household and each business separate,
   and invite others with an Owner, Editor or Viewer role in each book.
 - **Your data, your server.** Plain Postgres with readable table names, installable on
@@ -343,6 +346,38 @@ A line's class is part of the posted line: changing it saves a new version of th
 and a reversal copies each line's class so the two cancel class by class. Merging two
 classes is the one change that moves lines in place, every version included.
 
+## Invoices and bills
+
+For a business book, Bucketbook keeps what customers owe you and what you owe vendors.
+New Small Business books have it on; any book can turn it on in **Book settings >
+Invoices, bills and reports**, which also sets the invoice number prefix, default terms,
+the sender details printed on invoices, and the basis reports open on.
+
+- **Customers** and **Vendors** (under Setup) are payees with contact details, terms and
+  a usual account, so a store you already pay can become a vendor without a second list.
+- **Invoices** and **Bills** have line items with a quantity, a price and an account
+  (and a class, when the book tracks classes). A draft posts nothing. Issuing an invoice
+  posts Accounts Receivable against each line's income account; entering a bill posts
+  each line's expense against Accounts Payable. Editing a posted one saves a new version
+  of its journal entry, and voiding it posts a reversal. Both accounts are system
+  accounts, added to older books the first time they're needed.
+- **Payments** apply to one or more invoices (or bills) of one customer (or vendor), in
+  part or in full, and post the bank account against Receivable (or Payable). Bucketbook
+  doesn't keep overpayments as credits: a payment applies exactly what is due.
+- **From the bank.** In For review, a deposit equal to an open invoice's balance (or to
+  several of one customer's) is offered as "Payment of INV-1042", with invoices whose
+  customer the bank text names first; withdrawals match bills the same way. Recording it
+  makes the bank transaction's entry the payment, so the money is counted once. If you
+  recorded the payment by hand first, the bank transaction is offered as already
+  recorded instead.
+- **Print** an invoice from its page (or save it as a PDF from the print dialog).
+- **Reports.** A/R aging and A/P aging (current, 1 to 30, 31 to 60, 61 to 90, over 90
+  days) as of any date, with the open invoices or unpaid bills behind them. Profit and
+  Loss, Balance Sheet, Budget vs. Actuals and Net worth switch between **accrual** (the
+  ledger as posted) and **cash** basis, where an invoice's income counts as it's paid,
+  spread over its lines in proportion, and Receivable and Payable are left out. A book
+  without invoices or bills reports the same either way.
+
 ## People
 
 The person who sets up Bucketbook is its admin. Admins manage people from **People** in
@@ -485,8 +520,8 @@ Version 1 is complete:
 6. **Budgets and reports.**
 7. **Polish:** install as an app, demo book, CI and published images.
 
-Ideas for later (the schema leaves room): invoices and bills, multiple currencies,
-importers from other apps.
+Ideas for later (the schema leaves room): multiple currencies, inventory items on invoice
+and bill lines, customer credits, emailing invoices, importers from other apps.
 
 To fix:
 

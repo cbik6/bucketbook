@@ -48,6 +48,27 @@ All notable changes to this project are listed here. The format follows
     still post them.
   - CSV exports include the class filter and class columns, and the general ledger now
     exports to CSV with a Class column.
+- **Invoices and bills.** Turn on **Book settings > Invoices, bills and reports** (on from
+  the start in new Small Business books) for Invoices, Bills, Customers and Vendors.
+  - Invoices and bills have line items (description, quantity, price, account, and a
+    class when the book tracks classes), terms and a due date, and numbers that count up
+    from a prefix you choose (INV-1001). Save a draft, or issue the invoice (enter the
+    bill) to post it: Accounts Receivable against income, or expenses against Accounts
+    Payable. Editing one saves a new version of its entry; voiding reverses it.
+  - Record a payment on one, in part or in full. Or let the bank bring it: in For review,
+    a deposit that matches an open invoice (or a withdrawal that matches a bill) is
+    offered as "Payment of INV-1042", naming the customer first when the bank text does.
+    The money is counted once: the payment clears Receivable instead of being income again.
+  - A clean printable invoice, with your book's name and the sender details you set.
+  - **Customers** and **Vendors** keep email, phone, address, terms and a usual account.
+    They are payees too, so nothing is listed twice.
+- **Cash or accrual reports.** Profit and Loss, Balance Sheet, Budget vs. Actuals and Net
+  worth switch between accrual (the ledger as posted) and cash basis, where invoices and
+  bills count when paid, spread over their lines. Each book has a default. Books without
+  invoices or bills read the same either way.
+- **A/R and A/P aging.** What customers owe you and what you owe vendors, as of any date,
+  in columns of current, 1 to 30, 31 to 60, 61 to 90 and over 90 days late, with the open
+  invoices or unpaid bills behind them and CSV exports.
 - **Rules from review, one click away.** Each transaction in review has a rule button
   beside Add (or press R) that opens a new rule filled in from it. Before, it was only
   inside the transaction's details.

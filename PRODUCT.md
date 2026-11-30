@@ -31,9 +31,9 @@ Real double-entry accounting with QuickBooks-level rigor (journal entries, chart
 
 - Money is integer cents. Debits must equal credits. Posted entries are never edited in place.
 - Chart of accounts uses Asset, Liability, Equity, Income, Expense with subtypes and unlimited nesting; accounts with activity can be archived, never deleted.
-- Cash basis in v1. Single user in v1, with a schema ready for multiple users.
+- Invoices and bills post on accrual; reports switch between cash and accrual basis, with a default per book. Single user in v1, with a schema ready for multiple users.
 - Open source and published for other self-hosters: no personal details in the product, app name kept in one constant (the name is a placeholder).
-- Out of scope for v1: invoices and bills, multiple currencies, payroll, sales tax, investment lots, importers, sharing UI, native apps.
+- Out of scope for v1: multiple currencies, payroll, sales tax, investment lots, inventory, customer credits and overpayments, emailing invoices, importers, native apps.
 
 ## Brand Commitments
 

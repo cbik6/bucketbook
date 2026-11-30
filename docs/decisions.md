@@ -741,3 +741,103 @@ inside it. Every line maps to exactly one column, so the columns always add up t
 Total and the Total matches the unfiltered report. Archived classes and Unclassified only
 get a column when they have amounts. Balance sheet accounts aren't split by class: like
 QuickBooks's default, classes here are for income and expenses.
+
+## Invoices and bills (2026-11-30)
+
+### D74. Invoices and bills share one table; customers and vendors are payees
+
+An invoice and a bill are mirror images (a party, dates, terms, lines, a total, an entry,
+payments), so they live in one `documents` table with `kind` of `invoice` or `bill`,
+with `document_lines`, and one code path for posting, payments and aging. Invoice
+numbers are yours and unique per book; bill numbers are the vendor's, so they are unique
+per vendor. Blank numbers come from a counter on the book (`invoice_next_number`, with a
+prefix; `bill_next_number`), and a typed number that follows the pattern moves the
+counter past it.
+
+Customers and vendors are rows in `payees` (D72) with `is_customer`, `is_vendor` and
+contact fields, rather than a parallel table: the review queue already learns which bank
+text means which payee, and that is exactly what matching a payment needs. A payee can be
+both. Its usual category doubles as the first line's account on a new invoice (when it's
+an income account) or bill (when it's an expense account). Merging two payees moves their
+documents and payments.
+
+Quantities are stored in thousandths and money in cents, so a line's amount (quantity
+times price, rounded half away from zero) is exact, and the database checks it with the
+same rounding. Lines have room for an item later; they already carry an optional class
+(same-book foreign key, D73) that goes onto their journal line.
+
+### D75. Posting invoices and bills
+
+Drafts post nothing. Issuing an invoice posts one entry of kind `invoice`: Accounts
+Receivable debited for the total, and one credit per invoice line to its account (a
+negative line, a discount, becomes a debit). A bill (kind `bill`) debits each line's
+account and credits Accounts Payable. One journal line per document line keeps each
+line's memo and class. Receivable and Payable are new system roles: in the Small
+Business template, and created on demand in other books.
+
+Editing a posted document saves a new version of its entry through the ledger's edit
+path (D25), so history is kept; the total can't drop below what's been paid, and the
+customer or vendor can't change once a payment touches it. Voiding posts a reversal on a
+date you choose, and is refused while the document has payments (void those first), so
+money that really moved is never quietly unapplied. The journal page refuses to edit or
+reverse these entries and links to the document instead.
+
+### D76. Payments apply exactly; the database checks the sums
+
+A payment (`payments`, kind `received` or `made`) applies to one or more documents of
+one payee (`payment_applications`) and posts one entry of kind `payment`: the bank
+account against one Receivable (or Payable) line per document. Partial payments are
+fine; overpayments are refused rather than kept as a customer credit, which would need
+its own place in the books and in cash basis. Payments are never edited: voiding one
+reverses its entry and gives the amount back to its documents.
+
+Like the ledger guards (D26), migration 0020 makes the database refuse what doesn't add
+up even if the app has a bug: at commit, a payment's applications equal its amount and
+go to non-draft documents of the same payee and matching kind, and a document's
+`paid_cents` equals its payments that aren't voided (its status is checked against
+that). Payments and applications can't be deleted or changed (except voiding once, and
+the payee on a merge), and posted documents can't be deleted, except when a whole book
+is deleted (D58).
+
+### D77. Payments from the bank are matched in For review
+
+Most payments arrive as bank data, so the review queue offers "Payment of INV-1042" when
+a deposit equals an open invoice's balance, or the balances of several of one customer's
+invoices add up to it (withdrawals and bills likewise), dated no earlier than the
+invoice. Ones whose customer the bank text names (or was learned to mean, D72) come
+first and are preselected; otherwise a single match is. Recording it posts the payment
+entry as the bank transaction's entry (`post_method = 'payment'`), so the deposit is
+counted once: it moves Receivable to the bank instead of being income a second time. The
+amounts applied must equal the bank's amount exactly. Undo voids the payment, which
+sends the bank transaction back to review. A payment typed by hand first is found by
+"Already recorded" (D34) when the bank sees it, and the paid invoice isn't offered again.
+
+### D78. Cash basis as adjustments to the ledger
+
+The ledger stays accrual. Cash basis is computed at report time from the same ledger by
+adjusting it: invoice and bill entries (and the reversals that void them) are left out;
+on payment entries (and their reversals) the Receivable and Payable lines are left out
+but the bank line stays; and each payment is spread over its document's lines in
+proportion to their amounts, on the payment's date, to the lines' accounts and classes.
+The split is cumulative (the share of a payment is the split of everything paid so far
+less the split before it, with leftover cents to the largest remainders), so a fully
+paid document pays each line exactly. A voided payment takes its share back on its
+void date. Every change swaps lines for others of the same total, so the Balance Sheet
+still balances; in a book with documents, empty Receivable and Payable lines are left off
+it on cash basis. A book without documents has no adjustments, so both bases are
+identical, and the switch only shows in books that use invoices and bills. Account
+registers always show the ledger as posted. Lines spread by a payment use the document's
+current lines, so editing a paid invoice re-spreads its earlier payments.
+
+Each book has a default basis (`books.report_basis`, accrual unless changed), and every
+basis-sensitive report (Profit and Loss, Balance Sheet, Budget vs. Actuals, Net worth)
+takes `basis=cash|accrual` in the address and its CSV export.
+
+### D79. Aging as of a date
+
+A/R and A/P aging are computed as of any date from documents and payments, not from
+current statuses: a document counts when its entry is dated by then and it wasn't voided
+by then, less the payments dated by then that weren't voided by then. So the total
+matches Receivable (or Payable) on the accrual Balance Sheet for the same date, which a
+test checks. Columns are days past the due date: current (not yet due, or due that day),
+1 to 30, 31 to 60, 61 to 90 and over 90.
