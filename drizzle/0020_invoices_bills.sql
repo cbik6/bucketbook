@@ -8,6 +8,7 @@ CREATE TABLE "document_lines" (
 	"unit_price_cents" bigint NOT NULL,
 	"amount_cents" bigint NOT NULL,
 	"account_id" uuid NOT NULL,
+	"class_id" uuid,
 	CONSTRAINT "document_lines_document_line_key" UNIQUE("document_id","line_number"),
 	CONSTRAINT "document_lines_quantity_nonzero" CHECK ("document_lines"."quantity_milli" <> 0),
 	CONSTRAINT "document_lines_amount_check" CHECK ("document_lines"."amount_cents" = round("document_lines"."quantity_milli"::numeric * "document_lines"."unit_price_cents" / 1000))
@@ -91,6 +92,7 @@ ALTER TABLE "payees" ADD COLUMN "email" text;--> statement-breakpoint
 ALTER TABLE "payees" ADD COLUMN "phone" text;--> statement-breakpoint
 ALTER TABLE "payees" ADD COLUMN "address" text;--> statement-breakpoint
 ALTER TABLE "payees" ADD COLUMN "terms_days" integer;--> statement-breakpoint
+ALTER TABLE "document_lines" ADD CONSTRAINT "document_lines_class_fk" FOREIGN KEY ("book_id","class_id") REFERENCES "public"."classes"("book_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "document_lines" ADD CONSTRAINT "document_lines_document_fk" FOREIGN KEY ("book_id","document_id") REFERENCES "public"."documents"("book_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "document_lines" ADD CONSTRAINT "document_lines_account_fk" FOREIGN KEY ("book_id","account_id") REFERENCES "public"."accounts"("book_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "documents" ADD CONSTRAINT "documents_book_id_books_id_fk" FOREIGN KEY ("book_id") REFERENCES "public"."books"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

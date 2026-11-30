@@ -14,7 +14,7 @@ import { getDb } from "@/server/db/client";
 import { loanHints } from "@/server/loans/service";
 import { payeeChoices } from "@/server/payees/service";
 import { loadBookForPage } from "@/server/guards";
-import { entryFormAccounts } from "@/server/ledger/page-data";
+import { entryFormAccounts, lineClassSetup } from "@/server/ledger/page-data";
 import { AccountCards } from "./account-cards";
 import { ReviewQueue, type AttachmentInfo } from "./review-queue";
 import { SimpleList } from "./simple-list";
@@ -70,6 +70,7 @@ async function ReviewContent({ params, searchParams }: PageProps<"/books/[bookId
         }),
       );
     }
+    const classes = await lineClassSetup(book);
     body = (
       <ReviewQueue
         bookId={book.id}
@@ -83,9 +84,11 @@ async function ReviewContent({ params, searchParams }: PageProps<"/books/[bookId
           buckets: bankAccounts.flatMap((a) =>
             (buckets[a.id] ?? []).map((b) => ({ id: b.id, label: `${a.name}: ${b.name}` })),
           ),
+          classes: classes?.options,
         }}
         loans={await loanHints(db, book.id)}
         payees={await payeeChoices(db, book.id)}
+        classes={classes}
         canEdit={canEdit}
         showAccount={showAccount}
       />

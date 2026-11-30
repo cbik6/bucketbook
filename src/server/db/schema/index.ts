@@ -1,6 +1,7 @@
 export * from "./auth";
 export * from "./books";
 export * from "./accounts";
+export * from "./classes";
 export * from "./audit";
 export * from "./settings";
 export * from "./ledger";

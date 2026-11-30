@@ -22,7 +22,7 @@ import { bankableAccounts } from "@/server/bank/accounts";
 import type { BookWithRole } from "@/server/books/service";
 import { getDb } from "@/server/db/client";
 import { type DocumentFilter, getDocument, listDocuments } from "@/server/documents/service";
-import { entryFormAccounts, serverToday } from "@/server/ledger/page-data";
+import { entryFormAccounts, lineClassSetup, serverToday } from "@/server/ledger/page-data";
 import { contactChoices } from "@/server/payees/service";
 import { reconciledStatements } from "@/server/reconcile/service";
 import { saveDocumentAction } from "./actions";
@@ -269,7 +269,7 @@ export async function DocFormPage({
   const detail = documentId ? await getDocument(getDb(), book.id, documentId) : null;
   if (documentId && (!detail || detail.doc.kind !== kind)) notFound();
   if (detail?.doc.status === "void") notFound();
-  const [parties, { groups, defaults }, statements] = await Promise.all([
+  const [parties, { groups, defaults }, statements, classes] = await Promise.all([
     contactChoices(getDb(), book.id, kind === "invoice" ? "customer" : "vendor"),
     formAccounts(
       book.id,
@@ -277,6 +277,10 @@ export async function DocFormPage({
       detail?.lines.map((l) => l.accountId),
     ),
     detail?.doc.entryId ? reconciledStatements(getDb(), detail.doc.entryId) : [],
+    lineClassSetup(
+      book,
+      detail?.lines.map((l) => l.classId),
+    ),
   ]);
   const posted = Boolean(detail && detail.doc.status !== "draft");
   const nextNumber =
@@ -310,6 +314,7 @@ export async function DocFormPage({
           }
           cancelHref={detail ? `${base}/${detail.doc.id}` : base}
           partiesHref={`/books/${book.id}/${kind === "invoice" ? "customers" : "vendors"}`}
+          classes={classes}
           initial={
             detail
               ? {
@@ -327,6 +332,7 @@ export async function DocFormPage({
                       "",
                     ),
                     accountId: l.accountId,
+                    classId: l.classId ?? "",
                   })),
                 }
               : undefined

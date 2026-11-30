@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { type DocKind, spreadPayments } from "@/lib/documents";
 import type { DbOrTx } from "../db/client";
+import type { ClassScope } from "../ledger/queries";
 
 /**
  * Cash basis, as adjustments to the ledger.
@@ -22,20 +23,27 @@ import type { DbOrTx } from "../db/client";
  * total), so the Balance Sheet still balances. A book with no invoices or
  * bills has no adjustments at all and reports the same either way.
  *
- * Returns net amounts (debit positive) per account, to add to the ledger's.
+ * A payment's share of a line carries that line's class, so cash basis works
+ * by class too. Returns net amounts (debit positive) per account (and month or
+ * class, when split), to add to the ledger's.
  */
 export async function cashAdjustments(
   db: DbOrTx,
   bookId: string,
-  range: { from?: string; to?: string },
-  byMonth = false,
-): Promise<{ accountId: string; month: string; net: number }[]> {
+  range: { from?: string; to?: string; classScope?: ClassScope },
+  split: "month" | "class" | false = false,
+): Promise<{ accountId: string; month: string; classId: string | null; net: number }[]> {
   const out = new Map<string, number>();
-  const add = (accountId: string, date: string, net: number) => {
-    if (net === 0) return;
+  const scope = range.classScope;
+  const inScope = (classId: string | null) =>
+    !scope || (scope === "none" ? classId === null : classId !== null && scope.includes(classId));
+  const add = (accountId: string, date: string, classId: string | null, net: number) => {
+    if (net === 0 || !inScope(classId)) return;
     if (range.from && date < range.from) return;
     if (range.to && date > range.to) return;
-    const key = `${accountId}|${byMonth ? date.slice(0, 7) : ""}`;
+    const month = split === "month" ? date.slice(0, 7) : "";
+    const cls = split === "class" ? (classId ?? "") : "";
+    const key = `${accountId}|${month}|${cls}`;
     out.set(key, (out.get(key) ?? 0) + net);
   };
 
@@ -43,8 +51,14 @@ export async function cashAdjustments(
   const filters = [sql`l.book_id = ${bookId}`];
   if (range.from) filters.push(sql`l.entry_date >= ${range.from}::date`);
   if (range.to) filters.push(sql`l.entry_date <= ${range.to}::date`);
-  const removed = await db.execute<{ account_id: string; entry_date: string; net: string }>(sql`
-    select l.account_id, l.entry_date::text as entry_date, sum(l.net_cents)::text as net
+  const removed = await db.execute<{
+    account_id: string;
+    entry_date: string;
+    class_id: string | null;
+    net: string;
+  }>(sql`
+    select l.account_id, l.entry_date::text as entry_date, l.class_id,
+           sum(l.net_cents)::text as net
     from ledger_lines l
     join journal_entries e on e.id = l.entry_id
     left join journal_entries o on o.id = e.reverses_entry_id
@@ -55,9 +69,9 @@ export async function cashAdjustments(
         or (coalesce(o.kind, e.kind) = 'payment'
             and a.system_role in ('accounts_receivable', 'accounts_payable'))
       )
-    group by 1, 2
+    group by 1, 2, 3
   `);
-  for (const r of removed.rows) add(r.account_id, r.entry_date, -Number(r.net));
+  for (const r of removed.rows) add(r.account_id, r.entry_date, r.class_id, -Number(r.net));
 
   // 3: payments spread over the lines they paid.
   const applied = await db.execute<{
@@ -80,8 +94,13 @@ export async function cashAdjustments(
   `);
   if (applied.rows.length === 0) return collect(out);
   const docIds = [...new Set(applied.rows.map((r) => r.document_id))];
-  const lines = await db.execute<{ document_id: string; account_id: string; amount: string }>(sql`
-    select document_id, account_id, amount_cents::text as amount
+  const lines = await db.execute<{
+    document_id: string;
+    account_id: string;
+    class_id: string | null;
+    amount: string;
+  }>(sql`
+    select document_id, account_id, class_id, amount_cents::text as amount
     from document_lines
     where book_id = ${bookId} and document_id in (${sql.join(
       docIds.map((id) => sql`${id}::uuid`),
@@ -89,10 +108,13 @@ export async function cashAdjustments(
     )})
     order by document_id, line_number
   `);
-  const linesByDoc = new Map<string, { accountId: string; amount: number }[]>();
+  const linesByDoc = new Map<
+    string,
+    { accountId: string; classId: string | null; amount: number }[]
+  >();
   for (const l of lines.rows) {
     const list = linesByDoc.get(l.document_id) ?? [];
-    list.push({ accountId: l.account_id, amount: Number(l.amount) });
+    list.push({ accountId: l.account_id, classId: l.class_id, amount: Number(l.amount) });
     linesByDoc.set(l.document_id, list);
   }
   for (const docId of docIds) {
@@ -121,7 +143,8 @@ export async function cashAdjustments(
     spread.forEach((s) => {
       s.perLine.forEach((share, i) => {
         // Received money credits income; money paid out debits the expense.
-        add(docLines[i]!.accountId, s.date, kind === "invoice" ? -share : share);
+        const line = docLines[i]!;
+        add(line.accountId, s.date, line.classId, kind === "invoice" ? -share : share);
       });
     });
   }
@@ -132,7 +155,7 @@ function collect(out: Map<string, number>) {
   return [...out.entries()]
     .filter(([, net]) => net !== 0)
     .map(([key, net]) => {
-      const [accountId, month] = key.split("|") as [string, string];
-      return { accountId, month, net };
+      const [accountId, month, cls] = key.split("|") as [string, string, string];
+      return { accountId, month, classId: cls || null, net };
     });
 }

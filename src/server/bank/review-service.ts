@@ -158,6 +158,8 @@ const splitSchema = z.object({
   accountId: z.string().min(1, "Pick an account for every split line."),
   amount: z.string(),
   memo: z.string().trim().max(500).default(""),
+  /** The split line's class, when the book tracks classes. */
+  classId: z.string().default(""),
 });
 
 const approveSchema = z.object({
@@ -171,6 +173,8 @@ const approveSchema = z.object({
   saveRule: z.boolean().optional(),
   /** For an account with buckets: which bucket the money comes from or goes to. */
   bucketId: z.string().optional(),
+  /** The category line's class; "" for none. Left out, a rule's class is used. */
+  classId: z.string().optional(),
 });
 
 export type ApproveInput = z.input<typeof approveSchema>;
@@ -220,6 +224,7 @@ export async function approveItem(
           accountId: s.accountId,
           ...offsetSide(item.amountCents, cents),
           memo: s.memo,
+          classId: s.classId,
         });
       }
       if (total !== size) {
@@ -231,7 +236,12 @@ export async function approveItem(
     } else {
       const accountId = input.accountId || item.suggestedAccountId;
       if (!accountId) throw new UserFacingError("Pick a category first.", "accountId");
-      lines.push({ accountId, ...offsetSide(item.amountCents, size), memo: "" });
+      lines.push({
+        accountId,
+        ...offsetSide(item.amountCents, size),
+        memo: "",
+        classId: input.classId ?? item.suggestedClassId ?? "",
+      });
     }
     if (
       lines
@@ -279,7 +289,15 @@ export async function approveItem(
 
     let ruleCreated = false;
     if (input.saveRule && lines.length === 2 && payee) {
-      ruleCreated = await saveRuleForPayee(tx, actor, bookId, item, lines[1]!.accountId, payee);
+      ruleCreated = await saveRuleForPayee(
+        tx,
+        actor,
+        bookId,
+        item,
+        lines[1]!.accountId,
+        payee,
+        validated[1]?.classId ?? null,
+      );
     }
     return { entry, ruleCreated };
   });
@@ -293,6 +311,7 @@ async function saveRuleForPayee(
   item: ItemRow,
   accountId: string,
   payee: string,
+  classId: string | null,
 ): Promise<boolean> {
   const match = payeeKey({ payee: item.payee, description: item.description });
   const conditions = {
@@ -303,6 +322,7 @@ async function saveRuleForPayee(
     offsetAccountId: accountId,
     payee: payee !== match ? payee : null,
     transfer: false,
+    ...(classId ? { classId } : {}),
   };
   const existing = await tx
     .select({ id: bankRules.id })
@@ -345,7 +365,7 @@ async function saveRuleForPayee(
  * its own transaction so one problem doesn't block the rest.
  */
 export type Decision =
-  | { id: string; kind: "account"; accountId?: string; payee?: string }
+  | { id: string; kind: "account"; accountId?: string; payee?: string; classId?: string }
   | { id: string; kind: "transfer"; partnerId: string }
   | { id: string; kind: "link"; entryId: string }
   | { id: string; kind: "payment"; documentIds: string[] };
@@ -374,7 +394,11 @@ export async function applyDecisions(
       } else if (d.kind === "payment") {
         await recordPaymentFromReview(db, actor, bookId, d.id, { documentIds: d.documentIds });
       } else {
-        await approveItem(db, actor, bookId, d.id, { accountId: d.accountId, payee: d.payee });
+        await approveItem(db, actor, bookId, d.id, {
+          accountId: d.accountId,
+          payee: d.payee,
+          classId: d.classId,
+        });
       }
       done.add(d.id);
       results.approved += 1;
@@ -991,6 +1015,7 @@ export type QueueItem = {
   suggestedPayee: string | null;
   suggestedMemo: string | null;
   suggestedTransfer: boolean;
+  suggestedClassId: string | null;
   suggestedRuleName: string | null;
   /** The payee this bank text was learned to mean, with its usual category. */
   payeeMatch: PayeeRef | null;
@@ -1153,6 +1178,7 @@ export async function listQueue(
       suggestedPayee: item.suggestedPayee,
       suggestedMemo: item.suggestedMemo,
       suggestedTransfer: item.suggestedTransfer,
+      suggestedClassId: item.suggestedClassId,
       suggestedRuleName: ruleName ?? null,
       payeeMatch: payeeMatches.get(bankText(item.description, item.payee)) ?? null,
       duplicateOf: dup ? { ...dup, status: dup.status } : null,

@@ -17,6 +17,7 @@ import {
 import { accounts } from "./accounts";
 import { users } from "./auth";
 import { books } from "./books";
+import { classes } from "./classes";
 import { journalEntries } from "./ledger";
 import { payees } from "./payees";
 import { inList } from "./sql-helpers";
@@ -126,7 +127,8 @@ export const documents = pgTable(
 /**
  * One line of an invoice or bill. Quantity is stored in thousandths (1.5 hours
  * is 1500) so the amount, quantity times unit price rounded half away from zero
- * to the cent, is exact. Room is left for an item and a class per line later.
+ * to the cent, is exact. A line can carry a class, which its journal line gets
+ * too; room is left for an item per line later.
  */
 export const documentLines = pgTable(
   "document_lines",
@@ -141,8 +143,15 @@ export const documentLines = pgTable(
     amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
     /** Income account on an invoice, expense (or asset) account on a bill. */
     accountId: uuid("account_id").notNull(),
+    /** The line's class, when the book tracks classes. */
+    classId: uuid("class_id"),
   },
   (t) => [
+    foreignKey({
+      name: "document_lines_class_fk",
+      columns: [t.bookId, t.classId],
+      foreignColumns: [classes.bookId, classes.id],
+    }),
     foreignKey({
       name: "document_lines_document_fk",
       columns: [t.bookId, t.documentId],

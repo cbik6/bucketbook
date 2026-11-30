@@ -30,6 +30,24 @@ All notable changes to this project are listed here. The format follows
   - **Reports > Spending by payee** totals spending and income per payee for any range,
     with each payee's entries a click away, and exports to CSV.
   - Names you already typed or cleaned up on entries become your first payees.
+- **Class tracking.** Tag lines with a class, like a rental property, a location, a
+  department or a product line, and see the Profit and Loss for each one.
+  - Turn it on in **Book settings > Classes**. It's off until you do, and turning it off
+    hides classes everywhere; lines keep the classes they have.
+  - **Setup > Classes** lists them with how often they're used. Put a class inside
+    another (each unit under its building), rename, merge two into one, or archive.
+  - Journal entry lines, the category and split lines in For review, and rules each get a
+    searchable Class list. Entries, registers and the general ledger show each line's
+    class.
+  - **Reports > Profit and Loss by class** has a column for each class, one for lines
+    without a class, and a Total that matches the plain Profit and Loss. The Profit and
+    Loss, Spending trends, the general ledger and account registers can be filtered to one
+    class (with the classes inside it) or to Unclassified, and every number still opens
+    the lines behind it.
+  - An optional reminder points out income and expense lines without a class. You can
+    still post them.
+  - CSV exports include the class filter and class columns, and the general ledger now
+    exports to CSV with a Class column.
 - **Rules from review, one click away.** Each transaction in review has a rule button
   beside Add (or press R) that opens a new rule filled in from it. Before, it was only
   inside the transaction's details.

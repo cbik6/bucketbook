@@ -5,14 +5,17 @@ import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { PageFallback, PageHeader } from "@/components/app-shell";
+import { ClassFilter } from "@/components/class-filter";
 import { Money } from "@/components/money";
 import { RangePicker } from "@/components/range-picker";
 import { ButtonLink } from "@/components/ui/button";
 import { accountPath, descendantIds } from "@/lib/account-tree";
 import { type AccountType, NORMAL_BALANCE, subtypeLabel } from "@/lib/account-types";
+import { classLabels } from "@/lib/classes";
 import { formatDay, resolveRange } from "@/lib/dates";
 import { entryLabel } from "@/lib/ledger-math";
 import { listAccounts } from "@/server/accounts/service";
+import { classChoices, reportClassFilter } from "@/server/classes/service";
 import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { accountRegister } from "@/server/ledger/queries";
@@ -44,13 +47,26 @@ async function RegisterContent({
     serverToday(),
     "all",
   );
-  const { openingNetCents, rows: lines } = await accountRegister(getDb(), book.id, ids, range);
+  const classes = await reportClassFilter(getDb(), book, one(sp.class));
+  const classValue = classes?.value || undefined;
+  const { openingNetCents, rows: lines } = await accountRegister(getDb(), book.id, ids, {
+    ...range,
+    classScope: classes?.scope,
+  });
+  const classNames = classLabels(classes?.rows ?? (await classChoices(getDb(), book.id)));
   const nat = (net: number) => (NORMAL_BALANCE[type] === "debit" ? net : -net);
   const ending = lines.length ? lines[lines.length - 1]!.runningNetCents : openingNetCents;
   const base = `/books/${book.id}`;
   const path = accountPath(rows, account.id);
   const names = new Map(rows.map((r) => [r.id, r.name]));
-  const keep = { subs: children.size > 0 && !includeSubs ? "0" : undefined };
+  const keep = {
+    subs: children.size > 0 && !includeSubs ? "0" : undefined,
+    class: classValue,
+  };
+  const rangeQ: Record<string, string> =
+    range.preset === "custom"
+      ? { from: range.from ?? "", to: range.to ?? "" }
+      : { range: range.preset };
 
   return (
     <>
@@ -77,7 +93,8 @@ async function RegisterContent({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="text-[0.8125rem] text-ink-muted">
-              Balance{range.to ? ` on ${formatDay(range.to)}` : ""}
+              {classes?.filter ? `${classes.filter.label} balance` : "Balance"}
+              {range.to ? ` on ${formatDay(range.to)}` : ""}
             </div>
             <div className="text-2xl font-semibold tracking-[-0.02em]">
               <Money cents={nat(ending)} />
@@ -86,9 +103,8 @@ async function RegisterContent({
           {children.size > 0 ? (
             <Link
               href={`${base}/accounts/${account.id}?${new URLSearchParams({
-                ...(range.preset === "custom"
-                  ? { from: range.from ?? "", to: range.to ?? "" }
-                  : { range: range.preset }),
+                ...rangeQ,
+                ...(classValue ? { class: classValue } : {}),
                 subs: includeSubs ? "0" : "1",
               })}`}
               className="text-sm font-medium text-signal-ink underline"
@@ -100,6 +116,14 @@ async function RegisterContent({
         </div>
 
         <RangePicker basePath={`${base}/accounts/${account.id}`} range={range} keep={keep} />
+        {classes ? (
+          <ClassFilter
+            basePath={`${base}/accounts/${account.id}`}
+            value={classes.value}
+            options={classes.options}
+            keep={{ ...rangeQ, subs: keep.subs }}
+          />
+        ) : null}
 
         {book.role !== "viewer" &&
         (type === "asset" || type === "liability") &&
@@ -208,6 +232,9 @@ async function RegisterContent({
                         {r.otherAccounts.length > 1
                           ? `Split: ${r.otherAccounts.join(", ")}`
                           : (r.otherAccounts[0] ?? "")}
+                        {r.classId && classNames.get(r.classId)
+                          ? ` · ${classNames.get(r.classId)}`
+                          : ""}
                       </div>
                     </td>
                     <td className="hidden py-2.5 pr-3 text-right sm:table-cell">

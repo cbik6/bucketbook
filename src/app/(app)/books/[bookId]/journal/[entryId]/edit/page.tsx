@@ -9,7 +9,7 @@ import { payeeChoices } from "@/server/payees/service";
 import { getDb } from "@/server/db/client";
 import { NotFoundError } from "@/server/errors";
 import { loadBookForPage } from "@/server/guards";
-import { entryFormAccounts, serverToday } from "@/server/ledger/page-data";
+import { entryFormAccounts, lineClassSetup, serverToday } from "@/server/ledger/page-data";
 import { getEntryDetail } from "@/server/ledger/service";
 import { reconciledStatements } from "@/server/reconcile/service";
 import { formatDay } from "@/lib/dates";
@@ -64,6 +64,10 @@ async function EditContent({ params }: PageProps<"/books/[bookId]/journal/[entry
           defaultDate={serverToday()}
           cancelHref={detailHref}
           reconciledNote={reconciledNote}
+          classes={await lineClassSetup(
+            book,
+            detail.lines.map((l) => l.classId),
+          )}
           initial={{
             entryDate: detail.entry.entryDate,
             payee: detail.entry.payee,
@@ -73,6 +77,7 @@ async function EditContent({ params }: PageProps<"/books/[bookId]/journal/[entry
               debit: plain(l.debitCents),
               credit: plain(l.creditCents),
               memo: l.memo ?? "",
+              classId: l.classId ?? "",
             })),
           }}
         />

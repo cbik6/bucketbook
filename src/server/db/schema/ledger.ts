@@ -18,6 +18,7 @@ import {
 import { users } from "./auth";
 import { accounts } from "./accounts";
 import { books } from "./books";
+import { classes } from "./classes";
 import { payees } from "./payees";
 import { inList } from "./sql-helpers";
 
@@ -147,6 +148,8 @@ export const journalLines = pgTable(
     debitCents: bigint("debit_cents", { mode: "number" }).notNull().default(0),
     creditCents: bigint("credit_cents", { mode: "number" }).notNull().default(0),
     memo: text("memo"),
+    /** The line's class, when the book tracks classes (see classes.ts). */
+    classId: uuid("class_id"),
     isCurrent: boolean("is_current").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -166,11 +169,19 @@ export const journalLines = pgTable(
       columns: [t.bookId, t.accountId],
       foreignColumns: [accounts.bookId, accounts.id],
     }),
+    foreignKey({
+      name: "journal_lines_class_fk",
+      columns: [t.bookId, t.classId],
+      foreignColumns: [classes.bookId, classes.id],
+    }),
     unique("journal_lines_entry_version_line_key").on(t.entryId, t.version, t.lineNumber),
     index("journal_lines_entry_idx").on(t.entryId),
     index("journal_lines_current_account_idx")
       .on(t.accountId)
       .where(sql`${t.isCurrent}`),
+    index("journal_lines_class_idx")
+      .on(t.classId)
+      .where(sql`${t.classId} is not null`),
     check("journal_lines_debit_nonnegative", sql`${t.debitCents} >= 0`),
     check("journal_lines_credit_nonnegative", sql`${t.creditCents} >= 0`),
     check("journal_lines_one_side", sql`(${t.debitCents} > 0) <> (${t.creditCents} > 0)`),

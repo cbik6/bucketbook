@@ -57,6 +57,7 @@ export function AppShell({
   // Viewers can't change a book, so they get no setup pages that edit it.
   const current = books.find((b) => b.id === currentBookId);
   const canEdit = current?.role !== "viewer";
+  const classes = Boolean(current?.classTracking);
   const invoices = Boolean(current?.invoicesEnabled);
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr] lg:bg-[linear-gradient(to_right,var(--rail)_16rem,transparent_16rem)]">
@@ -79,6 +80,7 @@ export function AppShell({
             layout="rail"
             reviewCount={reviewCount}
             canEdit={canEdit}
+            classes={classes}
             invoices={invoices}
           />
         ) : null}
@@ -109,6 +111,7 @@ export function AppShell({
               layout="bar"
               reviewCount={reviewCount}
               canEdit={canEdit}
+              classes={classes}
               invoices={invoices}
               admin={user.isAdmin}
             />

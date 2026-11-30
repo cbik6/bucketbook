@@ -7,7 +7,7 @@ import { listRules } from "@/server/bank/rules-service";
 import { bucketChoices } from "@/server/buckets/service";
 import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
-import { entryFormAccounts } from "@/server/ledger/page-data";
+import { entryFormAccounts, lineClassSetup } from "@/server/ledger/page-data";
 import { RulesManager } from "./rules-manager";
 
 export const metadata: Metadata = { title: "Rules" };
@@ -17,11 +17,12 @@ async function RulesContent({ params }: PageProps<"/books/[bookId]/rules">) {
   const { bookId } = await params;
   const { book } = await loadBookForPage(bookId);
   const db = getDb();
-  const [rules, groups, bank, buckets] = await Promise.all([
+  const [rules, groups, bank, buckets, classes] = await Promise.all([
     listRules(db, book.id),
     entryFormAccounts(book.id),
     bankableAccounts(db, book.id),
     bucketChoices(db, book.id),
+    lineClassSetup(book),
   ]);
   const bucketOptions = bank.flatMap((a) =>
     (buckets[a.id] ?? []).map((b) => ({ id: b.id, label: `${a.name}: ${b.name}` })),
@@ -40,6 +41,7 @@ async function RulesContent({ params }: PageProps<"/books/[bookId]/rules">) {
           groups={groups}
           bankAccounts={bank.map((a) => ({ id: a.id, name: a.name }))}
           buckets={bucketOptions}
+          classes={classes?.options}
           canEdit={book.role !== "viewer"}
         />
       </div>

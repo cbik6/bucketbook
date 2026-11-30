@@ -3,17 +3,21 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { PageFallback, PageHeader } from "@/components/app-shell";
+import { ClassFilter } from "@/components/class-filter";
 import { Money } from "@/components/money";
 import { RangePicker } from "@/components/range-picker";
 import { buildAccountTree, flattenTree } from "@/lib/account-tree";
 import { ACCOUNT_TYPES, type AccountType, NORMAL_BALANCE } from "@/lib/account-types";
+import { classLabels } from "@/lib/classes";
 import { formatDay, resolveRange } from "@/lib/dates";
 import { entryLabel } from "@/lib/ledger-math";
 import { listAccounts } from "@/server/accounts/service";
+import { classChoices, reportClassFilter } from "@/server/classes/service";
 import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { accountTotals, linesInRange } from "@/server/ledger/queries";
 import { serverToday } from "@/server/ledger/page-data";
+import { CsvButton, csvHref } from "../reports/report-kit";
 
 export const metadata: Metadata = { title: "General ledger" };
 
@@ -29,13 +33,24 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
     serverToday(),
     "ytd",
   );
-  const [rows, opening, lines] = await Promise.all([
+  const classes = await reportClassFilter(getDb(), book, one(sp.class));
+  const classScope = classes?.scope;
+  const [rows, opening, lines, allClasses] = await Promise.all([
     listAccounts(getDb(), book.id),
     range.from
-      ? accountTotals(getDb(), book.id, { before: range.from })
+      ? accountTotals(getDb(), book.id, { before: range.from, classScope })
       : Promise.resolve(new Map()),
-    linesInRange(getDb(), book.id, range),
+    linesInRange(getDb(), book.id, { ...range, classScope }),
+    classes ? Promise.resolve(classes.rows) : classChoices(getDb(), book.id),
   ]);
+  const classNames = classLabels(allClasses);
+  // Lines keep their classes even if the book stops tracking them, so show any there are.
+  const showClass = Boolean(classes) || lines.some((l) => l.classId);
+  const classValue = classes?.value || undefined;
+  const rangeQ: Record<string, string> =
+    range.preset === "custom"
+      ? { from: range.from ?? "", to: range.to ?? "" }
+      : { range: range.preset };
   const byAccount = new Map<string, typeof lines>();
   for (const l of lines) {
     const list = byAccount.get(l.accountId) ?? [];
@@ -58,10 +73,27 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
       <PageHeader
         title="General ledger"
         maxWidthClass="max-w-[64rem]"
-        description={`Every posted line, by account. ${range.label}.`}
+        description={`Every posted line, by account. ${range.label}.${classes?.filter ? ` ${classes.filter.label} only.` : ""}`}
+        actions={
+          <CsvButton
+            href={csvHref(book.id, "general-ledger", {
+              from: range.from,
+              to: range.to,
+              class: classValue,
+            })}
+          />
+        }
       />
       <div className="box-content flex max-w-[64rem] flex-col gap-6 px-5 pb-16 pt-6 lg:px-10">
-        <RangePicker basePath={`${base}/ledger`} range={range} />
+        <RangePicker basePath={`${base}/ledger`} range={range} keep={{ class: classValue }} />
+        {classes ? (
+          <ClassFilter
+            basePath={`${base}/ledger`}
+            value={classes.value}
+            options={classes.options}
+            keep={rangeQ}
+          />
+        ) : null}
         {sections.length === 0 ? (
           <p className="py-6 text-ink-muted">
             Nothing posted in this date range.{" "}
@@ -95,6 +127,7 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
                       <th scope="col">Date</th>
                       <th scope="col">Entry</th>
                       <th scope="col">Description</th>
+                      {showClass ? <th scope="col">Class</th> : null}
                       <th scope="col">Debit</th>
                       <th scope="col">Credit</th>
                       <th scope="col">Balance</th>
@@ -107,6 +140,7 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
                       </td>
                       <td className="w-20 py-2 pr-3" />
                       <td className="py-2 pr-3 italic">Beginning balance</td>
+                      {showClass ? <td className="py-2 pr-3" /> : null}
                       <td className="w-28 py-2 pr-3" />
                       <td className="w-28 py-2 pr-3" />
                       <td className="w-32 py-2 text-right">
@@ -131,6 +165,11 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
                           <td className="py-2 pr-3">
                             {[l.entryPayee, l.lineMemo || l.entryMemo].filter(Boolean).join(": ")}
                           </td>
+                          {showClass ? (
+                            <td className="py-2 pr-3 text-ink-muted">
+                              {l.classId ? classNames.get(l.classId) : null}
+                            </td>
+                          ) : null}
                           <td className="py-2 pr-3 text-right">
                             <Money cents={l.debitCents} blankZero />
                           </td>
@@ -144,7 +183,7 @@ async function LedgerContent({ params, searchParams }: PageProps<"/books/[bookId
                       );
                     })}
                     <tr className="font-semibold">
-                      <td className="py-2 pr-3" colSpan={3}>
+                      <td className="py-2 pr-3" colSpan={showClass ? 4 : 3}>
                         Total {account.name}
                       </td>
                       <td className="py-2 pr-3 text-right">

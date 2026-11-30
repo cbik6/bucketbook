@@ -10,6 +10,7 @@ import {
   undoApproval,
 } from "@/server/bank/review-service";
 import { createBook, deleteBook, setBookArchived } from "@/server/books/service";
+import { createClass, setClassTracking } from "@/server/classes/service";
 import { getDb, getPool } from "@/server/db/client";
 import { bankTransactions, books, documents, journalEntries } from "@/server/db/schema";
 import {
@@ -59,7 +60,18 @@ async function setup(template: "small_business" | "household" = "small_business"
 
 type Ctx = Awaited<ReturnType<typeof setup>>;
 
-const line = (accountId: string, unitPrice: string, quantity = "1", description = "Work") => ({
+const line = (
+  accountId: string,
+  unitPrice: string,
+  quantity = "1",
+  description = "Work",
+): {
+  description: string;
+  quantity: string;
+  unitPrice: string;
+  accountId: string;
+  classId?: string;
+} => ({
   description,
   quantity,
   unitPrice,
@@ -689,6 +701,48 @@ describe("database guards", () => {
     const left = await getDb().execute(sql`select count(*)::int as n from documents`);
     expect(Number((left.rows[0] as { n: number }).n)).toBe(0);
     expect(await getDb().select().from(books).where(eq(books.id, ctx.bookId))).toEqual([]);
+  });
+});
+
+describe("classes on invoice and bill lines", () => {
+  it("carry onto the journal lines, so P&L by class shows them, on either basis", async () => {
+    const ctx = await setup();
+    await setClassTracking(getDb(), ctx.actor, ctx.bookId, { enabled: true });
+    const east = await createClass(getDb(), ctx.actor, ctx.bookId, { name: "East" });
+    const west = await createClass(getDb(), ctx.actor, ctx.bookId, { name: "West" });
+    const doc = await invoice(ctx, [
+      { ...line(ctx.id("Sales"), "300"), classId: east.id },
+      { ...line(ctx.id("Sales"), "100"), classId: west.id },
+    ]);
+    const detail = (await getEntryDetail(getDb(), ctx.bookId, doc.entryId!))!;
+    expect(detail.lines.map((l) => l.classId)).toEqual([null, east.id, west.id]);
+    await pay(ctx, "received", "2026-02-01", [{ documentId: doc.id, amount: "200" }]);
+    const byClass = async (basis: "cash" | "accrual") => {
+      const r = await profitAndLoss(
+        getDb(),
+        ctx.bookId,
+        { from: "2026-01-01", to: "2026-12-31" },
+        { basis, byClass: { filterId: null } },
+      );
+      return r.incomeColumns;
+    };
+    expect(await byClass("accrual")).toMatchObject({ [east.id]: 30000, [west.id]: 10000 });
+    // Half paid: each class gets half its line, on cash basis.
+    expect(await byClass("cash")).toMatchObject({ [east.id]: 15000, [west.id]: 5000 });
+    const eastOnly = await profitAndLoss(
+      getDb(),
+      ctx.bookId,
+      { from: "2026-01-01", to: "2026-12-31" },
+      { basis: "cash", classScope: [east.id] },
+    );
+    expect(eastOnly.incomeCents).toBe(15000);
+    // A class from another book is refused.
+    const other = await setup();
+    const theirs = await createClass(getDb(), other.actor, other.bookId, { name: "Theirs" });
+    await expectError(
+      invoice(ctx, [{ ...line(ctx.id("Sales"), "1"), classId: theirs.id }]),
+      /class isn't in this book/,
+    );
   });
 });
 

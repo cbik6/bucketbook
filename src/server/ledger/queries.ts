@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import type { DbOrTx } from "../db/client";
+import { uuidArray } from "../db/sql";
 
 /**
  * Read-only ledger queries. They read the `ledger_lines` view (current lines
@@ -8,6 +9,21 @@ import type { DbOrTx } from "../db/client";
  */
 
 type Totals = { debitCents: number; creditCents: number };
+
+/**
+ * Which lines a report counts by class: lines in any of these classes (a class
+ * and its sub-classes), only lines without a class ("none"), or every line.
+ */
+export type ClassScope = string[] | "none" | undefined;
+
+/** The SQL condition for a class scope on the ledger_lines view (alias optional). */
+export function classCondition(scope: ClassScope, alias?: string): SQL | null {
+  if (!scope) return null;
+  const col = sql.raw(alias ? `${alias}.class_id` : "class_id");
+  if (scope === "none") return sql`${col} is null`;
+  if (scope.length === 0) return sql`false`;
+  return sql`${col} = any(${uuidArray(scope)})`;
+}
 
 function toNumber(v: unknown): number {
   const n = typeof v === "number" ? v : Number(v ?? 0);
@@ -19,11 +35,13 @@ function toNumber(v: unknown): number {
 export async function accountTotals(
   db: DbOrTx,
   bookId: string,
-  options: { asOf?: string; before?: string } = {},
+  options: { asOf?: string; before?: string; classScope?: ClassScope } = {},
 ): Promise<Map<string, Totals>> {
   const filters = [sql`book_id = ${bookId}`];
   if (options.asOf) filters.push(sql`entry_date <= ${options.asOf}`);
   if (options.before) filters.push(sql`entry_date < ${options.before}`);
+  const byClass = classCondition(options.classScope);
+  if (byClass) filters.push(byClass);
   const result = await db.execute<{ account_id: string; debits: string; credits: string }>(sql`
     select account_id, sum(debit_cents)::text as debits, sum(credit_cents)::text as credits
     from ledger_lines
@@ -77,6 +95,7 @@ export type RegisterRow = {
   accountId: string;
   debitCents: number;
   creditCents: number;
+  classId: string | null;
   /** Running net (debits minus credits) including the opening amount. */
   runningNetCents: number;
   /** Names of the other accounts in the same entry. */
@@ -92,7 +111,7 @@ export async function accountRegister(
   db: DbOrTx,
   bookId: string,
   accountIds: string[],
-  range: { from?: string; to?: string } = {},
+  range: { from?: string; to?: string; classScope?: ClassScope } = {},
 ): Promise<{ openingNetCents: number; rows: RegisterRow[] }> {
   if (accountIds.length === 0) return { openingNetCents: 0, rows: [] };
   const ids = sql`array[${sql.join(
@@ -100,11 +119,13 @@ export async function accountRegister(
     sql`, `,
   )}]`;
 
+  const byClass = classCondition(range.classScope);
   let openingNetCents = 0;
   if (range.from) {
     const opening = await db.execute<{ net: string }>(sql`
       select coalesce(sum(net_cents), 0)::text as net from ledger_lines
       where book_id = ${bookId} and account_id = any(${ids}) and entry_date < ${range.from}
+        ${byClass ? sql`and ${byClass}` : sql``}
     `);
     openingNetCents = toNumber(opening.rows[0]?.net ?? 0);
   }
@@ -112,6 +133,8 @@ export async function accountRegister(
   const filters = [sql`l.book_id = ${bookId}`, sql`l.account_id = any(${ids})`];
   if (range.from) filters.push(sql`l.entry_date >= ${range.from}`);
   if (range.to) filters.push(sql`l.entry_date <= ${range.to}`);
+  const lineClass = classCondition(range.classScope, "l");
+  if (lineClass) filters.push(lineClass);
 
   const result = await db.execute<{
     line_id: string;
@@ -125,12 +148,13 @@ export async function accountRegister(
     account_id: string;
     debit_cents: string;
     credit_cents: string;
+    class_id: string | null;
     running: string;
     others: string[] | null;
   }>(sql`
     select l.line_id, l.entry_id, l.entry_number, l.entry_kind, l.entry_date::text as entry_date,
            l.entry_payee, l.entry_memo, l.line_memo, l.account_id,
-           l.debit_cents::text as debit_cents, l.credit_cents::text as credit_cents,
+           l.debit_cents::text as debit_cents, l.credit_cents::text as credit_cents, l.class_id,
            sum(l.net_cents) over (
              order by l.entry_date, l.entry_number, l.line_number
              rows between unbounded preceding and current row
@@ -159,6 +183,7 @@ export async function accountRegister(
       accountId: r.account_id,
       debitCents: toNumber(r.debit_cents),
       creditCents: toNumber(r.credit_cents),
+      classId: r.class_id,
       runningNetCents: openingNetCents + toNumber(r.running),
       otherAccounts: r.others ?? [],
     })),
@@ -169,11 +194,13 @@ export async function accountRegister(
 export async function linesInRange(
   db: DbOrTx,
   bookId: string,
-  range: { from?: string; to?: string },
+  range: { from?: string; to?: string; classScope?: ClassScope },
 ): Promise<Omit<RegisterRow, "runningNetCents" | "otherAccounts">[]> {
   const filters = [sql`book_id = ${bookId}`];
   if (range.from) filters.push(sql`entry_date >= ${range.from}`);
   if (range.to) filters.push(sql`entry_date <= ${range.to}`);
+  const byClass = classCondition(range.classScope);
+  if (byClass) filters.push(byClass);
   const result = await db.execute<{
     line_id: string;
     entry_id: string;
@@ -186,10 +213,11 @@ export async function linesInRange(
     account_id: string;
     debit_cents: string;
     credit_cents: string;
+    class_id: string | null;
   }>(sql`
     select line_id, entry_id, entry_number, entry_kind, entry_date::text as entry_date,
            entry_payee, entry_memo, line_memo, account_id,
-           debit_cents::text as debit_cents, credit_cents::text as credit_cents
+           debit_cents::text as debit_cents, credit_cents::text as credit_cents, class_id
     from ledger_lines
     where ${sql.join(filters, sql` and `)}
     order by entry_date, entry_number, line_number
@@ -206,5 +234,6 @@ export async function linesInRange(
     accountId: r.account_id,
     debitCents: toNumber(r.debit_cents),
     creditCents: toNumber(r.credit_cents),
+    classId: r.class_id,
   }));
 }

@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Columns3,
   FileText,
   Gauge,
   Landmark,
@@ -20,12 +21,31 @@ import { loadBookForPage } from "@/server/guards";
 
 export const metadata: Metadata = { title: "Reports" };
 
-const REPORTS = [
+type Report = {
+  slug: string;
+  title: string;
+  text: string;
+  Icon: typeof BarChart3;
+  /** Extra address parameters, for a view of another report. */
+  query?: string;
+  /** Only shown when the book tracks classes. */
+  classes?: boolean;
+};
+
+const REPORTS: Report[] = [
   {
     slug: "profit-loss",
     title: "Profit and Loss",
     text: "Income and expenses for a period, with monthly columns if you like.",
     Icon: BarChart3,
+  },
+  {
+    slug: "profit-loss",
+    title: "Profit and Loss by class",
+    text: "Income and expenses with a column for each class, and what has no class.",
+    Icon: Columns3,
+    query: "byclass=1",
+    classes: true,
   },
   {
     slug: "balance-sheet",
@@ -66,7 +86,7 @@ const REPORTS = [
 ];
 
 /** Shown for books that use invoices and bills. */
-const DOCUMENT_REPORTS = [
+const DOCUMENT_REPORTS: Report[] = [
   {
     slug: "receivables",
     title: "A/R aging and open invoices",
@@ -86,7 +106,7 @@ async function ReportsContent({ params }: PageProps<"/books/[bookId]/reports">) 
   const { bookId } = await params;
   const { book } = await loadBookForPage(bookId);
   const reports = (await bookUsesDocuments(getDb(), book))
-    ? [...REPORTS.slice(0, 2), ...DOCUMENT_REPORTS, ...REPORTS.slice(2)]
+    ? [...REPORTS.slice(0, 3), ...DOCUMENT_REPORTS, ...REPORTS.slice(3)]
     : REPORTS;
   return (
     <>
@@ -97,20 +117,22 @@ async function ReportsContent({ params }: PageProps<"/books/[bookId]/reports">) 
       />
       <div className="box-content max-w-[60rem] px-5 pb-16 pt-6 lg:px-10">
         <ul className="grid gap-3 sm:grid-cols-2">
-          {reports.map(({ slug, title, text, Icon }) => (
-            <li key={slug}>
-              <Link
-                href={`/books/${book.id}/reports/${slug}`}
-                className="flex h-full gap-3 rounded-xl border border-rule p-4 transition-colors duration-150 hover:border-ink-muted hover:bg-sunken"
-              >
-                <Icon size={18} aria-hidden className="mt-0.5 shrink-0 text-signal-ink" />
-                <span>
-                  <span className="block font-semibold text-ink">{title}</span>
-                  <span className="block text-sm text-ink-muted">{text}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
+          {reports
+            .filter((r) => !r.classes || book.classTracking)
+            .map(({ slug, title, text, Icon, query }) => (
+              <li key={title}>
+                <Link
+                  href={`/books/${book.id}/reports/${slug}${query ? `?${query}` : ""}`}
+                  className="flex h-full gap-3 rounded-xl border border-rule p-4 transition-colors duration-150 hover:border-ink-muted hover:bg-sunken"
+                >
+                  <Icon size={18} aria-hidden className="mt-0.5 shrink-0 text-signal-ink" />
+                  <span>
+                    <span className="block font-semibold text-ink">{title}</span>
+                    <span className="block text-sm text-ink-muted">{text}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
         </ul>
         <p className="mt-6 text-sm text-ink-muted">
           The{" "}

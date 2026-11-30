@@ -706,3 +706,38 @@ first single-category approval sets its usual category if it has none.
 Migration 0018 makes payees from names on manual entries and on bank entries whose payee
 differs from their bank transaction's description, leaving out reversed entries, picks
 the most used spelling, and links every entry with that name.
+
+### D73. Classes on journal lines
+
+Class tracking in the QuickBooks sense: each book can keep a list of classes (`classes`,
+nested with `parent_class_id`, a composite foreign key on `(book_id, parent_class_id)`
+like accounts, sibling names unique ignoring case) and tag journal lines with one
+(`journal_lines.class_id`, composite foreign key on `(book_id, class_id)`, so a line
+can't name another book's class even if the app has a bug). It's per book and off by
+default (`books.class_tracking`); off hides every class picker, filter and the Classes
+page, but lines keep their classes and entries still show them.
+
+The class lives on the line, not the entry header, because the point is to split one
+transaction across properties or departments. That makes it part of the posted line:
+the append-only guard (0002, 0011) now compares `class_id` too, so changing a line's
+class posts a new version of the entry, and a reversal copies each line's class so the
+pair cancels class by class. The one exception is merging two classes: the merge sets
+`bucketbook.merging_class` to the class being removed for its own transaction, and the
+guard then lets lines of that class (every version, so history reads cleanly) move to
+the other class and nothing else. This mirrors deleting a book (D58). Renaming a class
+needs nothing, since lines hold its id.
+
+Only income and expense lines usually need a class, and the bank side of a transaction
+never gets one: review puts the class on the category line (or each split line). Rules
+can set a class (`actions.classId`, suggested in `bank_transactions.suggested_class_id`).
+An optional per-book reminder (`books.class_warn_unclassified`) marks income and expense
+lines without a class; it never blocks posting.
+
+Reports filter on the lines' classes through the `ledger_lines` view (which gains
+`class_id`). Filtering by a class includes the classes inside it. The Profit and Loss
+by class gives each top-level class a column (sub-classes roll up), plus Unclassified;
+filtered to one class, the columns are that class's own lines and each class directly
+inside it. Every line maps to exactly one column, so the columns always add up to the
+Total and the Total matches the unfiltered report. Archived classes and Unclassified only
+get a column when they have amounts. Balance sheet accounts aren't split by class: like
+QuickBooks's default, classes here are for income and expenses.

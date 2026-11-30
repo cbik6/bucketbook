@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import Link from "next/link";
 import { useActionState, useEffect, useId, useMemo, useState } from "react";
 import { AccountPicker } from "@/components/account-picker";
+import { ClassPicker } from "@/components/class-picker";
 import { Button, IconButton, buttonClass } from "@/components/ui/button";
 import { Field, FormError, SelectInput, TextInput, inputClass } from "@/components/ui/field";
 import type { AccountOptionGroup } from "@/lib/account-options";
@@ -20,6 +21,7 @@ import {
 import { formatDay } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import type { ActionState } from "@/server/action-state";
+import type { ClassSetup } from "@/server/ledger/page-data";
 
 export type PartyChoice = {
   id: string;
@@ -39,6 +41,7 @@ const blank = (accountId = ""): Line => ({
   quantity: "1",
   unitPrice: "",
   accountId,
+  classId: "",
 });
 
 /** Nothing typed yet (an account alone, filled in for you, doesn't count). */
@@ -73,6 +76,7 @@ export function DocForm({
   reconciledNote,
   cancelHref,
   partiesHref,
+  classes,
 }: {
   kind: DocKind;
   action: (prev: ActionState, formData: FormData) => Promise<ActionState>;
@@ -88,6 +92,8 @@ export function DocForm({
   reconciledNote?: string;
   cancelHref: string;
   partiesHref: string;
+  /** The book's classes, when it tracks them: each line gets a Class picker. */
+  classes?: ClassSetup | null;
 }) {
   const uid = useId();
   const labels = DOC_LABELS[kind];
@@ -159,11 +165,13 @@ export function DocForm({
     confirmReconciled,
     lines: lines
       .filter((l) => !isEmpty(l))
-      .map(({ description, quantity, unitPrice, accountId }) => ({
+      // A line's class is kept even when the book has stopped tracking classes.
+      .map(({ description, quantity, unitPrice, accountId, classId }) => ({
         description,
         quantity,
         unitPrice,
         accountId,
+        classId: classId ?? "",
       })),
   });
 
@@ -363,7 +371,7 @@ export function DocForm({
                   placeholder="0.00"
                   onChange={(e) => update(l.key, { unitPrice: e.target.value })}
                 />
-                <div className="col-span-2 lg:col-span-1">
+                <div className="col-span-2 flex flex-col gap-2 lg:col-span-1">
                   <AccountPicker
                     label={`Line ${n} account`}
                     value={l.accountId}
@@ -371,6 +379,15 @@ export function DocForm({
                     groups={groups}
                     order={kind === "invoice" ? "in" : "out"}
                   />
+                  {classes ? (
+                    <ClassPicker
+                      label={`Line ${n} class`}
+                      value={l.classId ?? ""}
+                      onChange={(v) => update(l.key, { classId: v })}
+                      options={classes.options}
+                      warn={classes.warnUnclassified && !l.classId && Boolean(l.unitPrice.trim())}
+                    />
+                  ) : null}
                 </div>
                 <span className="tabular self-center text-right text-sm">
                   {amount === undefined ? "" : formatCents(amount)}

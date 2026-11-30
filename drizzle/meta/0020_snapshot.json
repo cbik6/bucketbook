@@ -1,6 +1,6 @@
 {
-  "id": "d70f1214-7132-4e3c-a38e-29d297844674",
-  "prevId": "baa08abe-9488-49e6-8425-9f80ffff2953",
+  "id": "273dbc9c-73b2-4027-8b3a-88947d320a3c",
+  "prevId": "0c591d6b-94c7-4969-bae7-c0d05575b955",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -523,6 +523,20 @@
           "notNull": true,
           "default": 6
         },
+        "class_tracking": {
+          "name": "class_tracking",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "class_warn_unclassified": {
+          "name": "class_warn_unclassified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "invoices_enabled": {
           "name": "invoices_enabled",
           "type": "boolean",
@@ -992,6 +1006,161 @@
         "accounts_color_check": {
           "name": "accounts_color_check",
           "value": "\"accounts\".\"color\" is null or \"accounts\".\"color\" in ('pink', 'yellow', 'green', 'blue')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.classes": {
+      "name": "classes",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "book_id": {
+          "name": "book_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parent_class_id": {
+          "name": "parent_class_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "classes_parent_class_id_idx": {
+          "name": "classes_parent_class_id_idx",
+          "columns": [
+            {
+              "expression": "parent_class_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "classes_sibling_name_key": {
+          "name": "classes_sibling_name_key",
+          "columns": [
+            {
+              "expression": "book_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "coalesce(\"parent_class_id\", '00000000-0000-0000-0000-000000000000'::uuid)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "lower(\"name\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "classes_book_id_books_id_fk": {
+          "name": "classes_book_id_books_id_fk",
+          "tableFrom": "classes",
+          "tableTo": "books",
+          "columnsFrom": [
+            "book_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "classes_parent_same_book_fk": {
+          "name": "classes_parent_same_book_fk",
+          "tableFrom": "classes",
+          "tableTo": "classes",
+          "columnsFrom": [
+            "book_id",
+            "parent_class_id"
+          ],
+          "columnsTo": [
+            "book_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "classes_book_id_id_key": {
+          "name": "classes_book_id_id_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "book_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "classes_name_not_blank": {
+          "name": "classes_name_not_blank",
+          "value": "length(trim(\"classes\".\"name\")) > 0"
+        },
+        "classes_not_own_parent": {
+          "name": "classes_not_own_parent",
+          "value": "\"classes\".\"parent_class_id\" is null or \"classes\".\"parent_class_id\" <> \"classes\".\"id\""
         }
       },
       "isRLSEnabled": false
@@ -1584,6 +1753,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "class_id": {
+          "name": "class_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "is_current": {
           "name": "is_current",
           "type": "boolean",
@@ -1630,6 +1805,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "journal_lines_class_idx": {
+          "name": "journal_lines_class_idx",
+          "columns": [
+            {
+              "expression": "class_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"journal_lines\".\"class_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -1670,6 +1861,21 @@
           "columnsFrom": [
             "book_id",
             "account_id"
+          ],
+          "columnsTo": [
+            "book_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "journal_lines_class_fk": {
+          "name": "journal_lines_class_fk",
+          "tableFrom": "journal_lines",
+          "tableTo": "classes",
+          "columnsFrom": [
+            "book_id",
+            "class_id"
           ],
           "columnsTo": [
             "book_id",
@@ -2693,6 +2899,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "suggested_class_id": {
+          "name": "suggested_class_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2873,6 +3085,21 @@
           "columnsFrom": [
             "book_id",
             "entry_id"
+          ],
+          "columnsTo": [
+            "book_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "bank_transactions_suggested_class_fk": {
+          "name": "bank_transactions_suggested_class_fk",
+          "tableFrom": "bank_transactions",
+          "tableTo": "classes",
+          "columnsFrom": [
+            "book_id",
+            "suggested_class_id"
           ],
           "columnsTo": [
             "book_id",
@@ -4198,10 +4425,31 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
+        },
+        "class_id": {
+          "name": "class_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
       "foreignKeys": {
+        "document_lines_class_fk": {
+          "name": "document_lines_class_fk",
+          "tableFrom": "document_lines",
+          "tableTo": "classes",
+          "columnsFrom": [
+            "book_id",
+            "class_id"
+          ],
+          "columnsTo": [
+            "book_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "document_lines_document_fk": {
           "name": "document_lines_document_fk",
           "tableFrom": "document_lines",

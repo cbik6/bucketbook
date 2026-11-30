@@ -19,6 +19,7 @@ import {
   Receipt,
   Settings2,
   Store,
+  Tags,
   Truck,
   Users,
   Wand2,
@@ -35,6 +36,7 @@ export function NavLinks({
   reviewCount = 0,
   canEdit = true,
   admin = false,
+  classes = false,
   invoices = false,
 }: {
   bookId: string;
@@ -44,6 +46,8 @@ export function NavLinks({
   canEdit?: boolean;
   /** Admins also get People in the phone bar. */
   admin?: boolean;
+  /** The book tracks classes: Setup gets the Classes page. */
+  classes?: boolean;
   /** The book uses invoices and bills (Book settings). */
   invoices?: boolean;
 }) {
@@ -80,6 +84,7 @@ export function NavLinks({
         ]
       : []),
     { href: `${b}/payees`, label: "Payees", Icon: Store },
+    ...(classes ? [{ href: `${b}/classes`, label: "Classes", Icon: Tags }] : []),
     { href: `${b}/loans`, label: "Loans", Icon: HandCoins },
     { href: `${b}/opening-balances`, label: "Opening balances", Icon: Landmark },
     { href: `${b}/settings`, label: "Book settings", Icon: Settings2 },

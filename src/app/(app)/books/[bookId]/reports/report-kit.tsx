@@ -111,6 +111,7 @@ export function LineRows<L extends ReportLine>({
   from,
   to,
   columns,
+  query,
   extra,
 }: {
   lines: L[];
@@ -118,11 +119,14 @@ export function LineRows<L extends ReportLine>({
   from?: string;
   to?: string;
   columns?: string[];
+  /** More to carry into each register link, such as the class filter. */
+  query?: Record<string, string>;
   extra?: (line: L) => ReactNode;
 }) {
   const q = new URLSearchParams();
   if (from) q.set("from", from);
   if (to) q.set("to", to);
+  for (const [k, v] of Object.entries(query ?? {})) q.set(k, v);
   return (
     <>
       {lines.map((l) => (

@@ -12,6 +12,7 @@ import { bookHasConnection } from "@/server/simplefin/service";
 import {
   ArchiveBookControl,
   BankSyncForm,
+  ClassTrackingForm,
   DeleteBookControl,
   InvoiceSettingsForm,
   RenameBookForm,
@@ -107,6 +108,23 @@ async function SettingsContent({ params }: PageProps<"/books/[bookId]/settings">
             everyHours={book.bankSyncEveryHours}
             hour={book.bankSyncHour}
             timeZone={timeZone}
+            canEdit={isOwner}
+          />
+        </section>
+
+        <section className="py-8" aria-labelledby="classes-heading">
+          <h2 id="classes-heading" className="mb-1 scroll-mt-20 text-base font-semibold">
+            Classes
+          </h2>
+          <p className="mb-4 max-w-prose text-sm text-ink-muted">
+            Tag lines with a class, like a rental property, a location or a department, to see the
+            Profit and Loss for each one. Turning this off hides classes everywhere; lines keep the
+            classes they have.
+          </p>
+          <ClassTrackingForm
+            bookId={book.id}
+            enabled={book.classTracking}
+            warnUnclassified={book.classWarnUnclassified}
             canEdit={isOwner}
           />
         </section>

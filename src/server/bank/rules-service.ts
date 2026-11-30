@@ -10,7 +10,7 @@ import {
 } from "@/lib/rules";
 import { recordAudit } from "../audit/record";
 import type { Database, DbOrTx } from "../db/client";
-import { accounts, bankRules, bankTransactions } from "../db/schema";
+import { accounts, bankRules, bankTransactions, classes } from "../db/schema";
 import { NotFoundError, UserFacingError } from "../errors";
 import { parentsBlocked } from "../ledger/service";
 
@@ -67,6 +67,16 @@ async function checkRuleAccounts(
   conditions: RuleConditions,
   actions: RuleActions,
 ) {
+  if (actions.classId) {
+    const [c] = await tx
+      .select({ name: classes.name, archivedAt: classes.archivedAt })
+      .from(classes)
+      .where(and(eq(classes.id, actions.classId), eq(classes.bookId, bookId)));
+    if (!c) throw new UserFacingError("The rule's class isn't in this book.", "actions");
+    if (c.archivedAt) {
+      throw new UserFacingError(`The class ${c.name} is archived. Pick another.`, "actions");
+    }
+  }
   const ids = [conditions.accountId, actions.offsetAccountId, actions.bucketAccountId].filter(
     (v): v is string => Boolean(v),
   );
@@ -264,17 +274,29 @@ export async function applyRules(tx: DbOrTx, bookId: string, onlyIds?: string[])
       suggestedMemo: bankTransactions.suggestedMemo,
       suggestedTransfer: bankTransactions.suggestedTransfer,
       suggestedRuleId: bankTransactions.suggestedRuleId,
+      suggestedClassId: bankTransactions.suggestedClassId,
     })
     .from(bankTransactions)
     .where(and(...conditions));
+  // A rule naming a class that's since been archived suggests no class.
+  const archived = new Set(
+    (
+      await tx
+        .select({ id: classes.id })
+        .from(classes)
+        .where(and(eq(classes.bookId, bookId), sql`${classes.archivedAt} is not null`))
+    ).map((c) => c.id),
+  );
   for (const item of items) {
     const s = evaluateRules(rules, item);
+    if (s.classId && archived.has(s.classId)) s.classId = null;
     if (
       s.offsetAccountId === item.suggestedAccountId &&
       s.bucketAccountId === item.suggestedBucketId &&
       s.payee === item.suggestedPayee &&
       s.memo === item.suggestedMemo &&
       s.transfer === item.suggestedTransfer &&
+      s.classId === item.suggestedClassId &&
       s.ruleId === item.suggestedRuleId
     ) {
       continue;
@@ -287,6 +309,7 @@ export async function applyRules(tx: DbOrTx, bookId: string, onlyIds?: string[])
         suggestedPayee: s.payee,
         suggestedMemo: s.memo,
         suggestedTransfer: s.transfer,
+        suggestedClassId: s.classId,
         suggestedRuleId: s.ruleId,
       })
       .where(eq(bankTransactions.id, item.id));

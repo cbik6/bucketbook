@@ -6,12 +6,14 @@ import { PageFallback, PageHeader } from "@/components/app-shell";
 import { monthLabel } from "@/components/charts/chart-utils";
 import { StackedColumns } from "@/components/charts/stacked-columns";
 import { Money } from "@/components/money";
+import { ClassFilter } from "@/components/class-filter";
 import { RangePicker } from "@/components/range-picker";
+import { reportClassFilter } from "@/server/classes/service";
 import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { serverToday } from "@/server/ledger/page-data";
 import { spendingByMonth } from "@/server/reports/service";
-import { CsvButton, csvHref, reportRange } from "../report-kit";
+import { CsvButton, csvHref, one, reportRange } from "../report-kit";
 
 export const metadata: Metadata = { title: "Spending trends" };
 
@@ -29,7 +31,16 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
     serverToday(),
     "ytd",
   );
-  const data = await spendingByMonth(getDb(), book.id, { from, to });
+  const classes = await reportClassFilter(getDb(), book, one(sp.class));
+  const classValue = classes?.value || undefined;
+  const data = await spendingByMonth(
+    getDb(),
+    book.id,
+    { from, to },
+    { classScope: classes?.scope },
+  );
+  const rangeQ: Record<string, string> =
+    range.preset === "custom" ? { from, to } : { range: range.preset };
   const shown = data.series.slice(0, TOP);
   const rest = data.series.slice(TOP);
   const series = rest.length
@@ -51,11 +62,23 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
     <>
       <PageHeader
         title="Spending trends"
-        description={`${range.label}. Expenses by category, each month.`}
-        actions={<CsvButton href={csvHref(book.id, "spending", { from, to })} />}
+        description={`${range.label}.${classes?.filter ? ` ${classes.filter.label} only.` : ""} Expenses by category, each month.`}
+        actions={<CsvButton href={csvHref(book.id, "spending", { from, to, class: classValue })} />}
       />
       <div className="flex flex-col gap-6 px-5 pb-16 pt-6 lg:px-10">
-        <RangePicker basePath={`${base}/reports/spending`} range={range} />
+        <RangePicker
+          basePath={`${base}/reports/spending`}
+          range={range}
+          keep={{ class: classValue }}
+        />
+        {classes ? (
+          <ClassFilter
+            basePath={`${base}/reports/spending`}
+            value={classes.value}
+            options={classes.options}
+            keep={rangeQ}
+          />
+        ) : null}
         {series.length === 0 ? (
           <p className="text-sm text-ink-muted">No spending in this range.</p>
         ) : (

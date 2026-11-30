@@ -39,6 +39,10 @@ export const books = pgTable(
     bankSyncEveryHours: integer("bank_sync_every_hours").notNull().default(24),
     /** The first sync of the day, in the server's time zone. */
     bankSyncHour: integer("bank_sync_hour").notNull().default(6),
+    /** Whether lines can be tagged with a class (Setup, Classes). Off hides it all. */
+    classTracking: boolean("class_tracking").notNull().default(false),
+    /** Point out income and expense lines left without a class. */
+    classWarnUnclassified: boolean("class_warn_unclassified").notNull().default(false),
     /** Shows Invoices, Bills, Customers and Vendors. On for new business books. */
     invoicesEnabled: boolean("invoices_enabled").notNull().default(false),
     /** The basis reports open on: accrual (the ledger as posted) or cash. */

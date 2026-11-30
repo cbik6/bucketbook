@@ -83,6 +83,8 @@ export type DraftDocLine = {
   quantity: string;
   unitPrice: string;
   accountId: string;
+  /** The line's class, when the book tracks classes ("" or absent for none). */
+  classId?: string;
 };
 
 export type ParsedDocLine = {
@@ -91,6 +93,7 @@ export type ParsedDocLine = {
   unitPriceCents: number;
   amountCents: number;
   accountId: string;
+  classId: string | null;
 };
 
 export function isBlankDocLine(l: DraftDocLine): boolean {
@@ -140,6 +143,7 @@ export function parseDocLines(lines: DraftDocLine[]): {
       unitPriceCents,
       amountCents,
       accountId: l.accountId,
+      classId: l.classId || null,
     });
   });
   return { parsed, problems, totalCents: total };

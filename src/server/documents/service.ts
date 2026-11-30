@@ -30,6 +30,7 @@ import {
 import { NotFoundError, UserFacingError, pgErrorInfo } from "../errors";
 import { assertReconciledChangeConfirmed } from "../reconcile/service";
 import {
+  checkLineClasses,
   createEntry,
   loadBookForPosting,
   parentsBlocked,
@@ -80,6 +81,7 @@ const docLineSchema = z.object({
   quantity: z.string().max(30).default(""),
   unitPrice: z.string().max(30).default(""),
   accountId: z.string().default(""),
+  classId: z.string().default(""),
 });
 
 const documentSchema = z.object({
@@ -152,7 +154,21 @@ async function checkLineAccounts(
   bookId: string,
   lines: ParsedDocLine[],
   keep: string[] = [],
+  keepClasses: (string | null)[] = [],
 ) {
+  // A class must be in this book and not archived (unless the line already had it).
+  await checkLineClasses(
+    tx,
+    bookId,
+    lines.map((l) => ({
+      accountId: l.accountId,
+      debitCents: 0,
+      creditCents: 0,
+      memo: null,
+      classId: l.classId,
+    })),
+    keepClasses,
+  );
   const ids = [...new Set(lines.map((l) => l.accountId))];
   if (ids.some((id) => !z.uuid().safeParse(id).success)) {
     throw new UserFacingError("Pick an account from the list for every line.", "lines");
@@ -239,6 +255,8 @@ function postingLines(
         debitCents: natural > 0 ? natural : 0,
         creditCents: natural < 0 ? -natural : 0,
         memo: l.description ? l.description.slice(0, 500) : null,
+        // The line's class goes on its journal line, so the document shows by class.
+        classId: l.classId,
       };
     });
   return kind === "invoice" ? [control, ...detail] : [...detail, control];
@@ -360,6 +378,7 @@ async function replaceLines(
       unitPriceCents: l.unitPriceCents,
       amountCents: l.amountCents,
       accountId: l.accountId,
+      classId: l.classId,
     })),
   );
 }
@@ -523,6 +542,7 @@ export async function updateDocument(
           bookId,
           parsed,
           beforeLines.map((l) => l.accountId),
+          beforeLines.map((l) => l.classId),
         );
       }
       const number = input.number || before.number;
