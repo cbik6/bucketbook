@@ -69,6 +69,32 @@ All notable changes to this project are listed here. The format follows
 - **A/R and A/P aging.** What customers owe you and what you owe vendors, as of any date,
   in columns of current, 1 to 30, 31 to 60, 61 to 90 and over 90 days late, with the open
   invoices or unpaid bills behind them and CSV exports.
+- **Items and inventory.** Books with invoices and bills get **Items**: the products and
+  services you buy and sell.
+  - Pick an item on an invoice or bill line and it fills in the description, price and
+    account. Lines without an item work as before.
+  - **Inventory items** keep count. A bill adds them to Inventory Asset at cost; an invoice
+    takes them out and posts their cost to Cost of Goods Sold, by **FIFO** or **average
+    cost** (Book settings > Inventory, chosen before the first purchase). The cost carries
+    the invoice line's class.
+  - Enter a purchase or sale with an earlier date, or edit or void one, and every later
+    sale is recosted: its cost of goods sold entry gets a new version, and the old one
+    stays in its history.
+  - Stock never goes below zero: a sale (or a change) that would run an item short on any
+    date is refused, saying which date and how many were on hand.
+  - **Adjust inventory** records counts, losses and damage (against an account you pick,
+    like Shrinkage), write-downs, and the stock you already had (against Opening Balance
+    Equity).
+  - Each item's page lists its stock movements with the running quantity and value, linked
+    to their invoices, bills and journal entries.
+  - **Reports > Inventory valuation** as of any date ties to Inventory Asset on the Balance
+    Sheet, and **Sales by item** shows quantity, revenue, cost of goods sold and margin.
+    Both export to CSV.
+  - The Profit and Loss shows Cost of goods sold as its own group, with **Gross profit**.
+  - On cash basis, stock you buy stays an asset until it sells, even before the bill is
+    paid, and its cost counts when it sells.
+  - The Small Business chart has Inventory Asset and Cost of Goods Sold as system accounts;
+    older books get them the first time an item needs them.
 - **Rules from review, one click away.** Each transaction in review has a rule button
   beside Add (or press R) that opens a new rule filled in from it. Before, it was only
   inside the transaction's details.

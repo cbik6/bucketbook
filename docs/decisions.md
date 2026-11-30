@@ -841,3 +841,144 @@ by then, less the payments dated by then that weren't voided by then. So the tot
 matches Receivable (or Payable) on the accrual Balance Sheet for the same date, which a
 test checks. Columns are days past the due date: current (not yet due, or due that day),
 1 to 30, 31 to 60, 61 to 90 and over 90.
+
+## Inventory (2026-11-30)
+
+### D80. Items, and a stock ledger rebuilt from its sources
+
+Each book keeps `items`: a name (unique ignoring case), an optional SKU (unique too), a
+description, a type (`inventory`, `non_inventory`, `service`), a unit, a sale price and a
+cost, an income account, an expense account (the cost of goods sold account for inventory
+items), an inventory account (inventory items only) and a preferred vendor. They show
+with invoices and bills (`books.invoices_enabled`), like Customers and Vendors, rather than
+behind a toggle of their own: they only matter on documents. `document_lines.item_id`
+links a line to its item through a same-book foreign key, and picking one fills in the
+line; free-text lines stay as they were.
+
+Inventory items have a stock ledger, `stock_movements`: one row per purchase (a bill
+line), sale (an invoice line), adjustment or opening stock line, with a signed quantity in
+thousandths and a signed cost in cents. Rows belong to their source and are rebuilt
+whenever it changes, since document lines are replaced on every edit anyway. Each row also
+stores what the costing replay last gave it: its cost, its `position` in the item's order,
+and the running quantity and value after it. That makes the valuation on any date one
+lookup (the last row on or before it), while every figure stays recomputable from the
+sources. The audit trail is the journal: every cost that changes posts a new version of
+an entry (D83), and the audit log has every document and adjustment.
+
+Inventory Asset and Cost of Goods Sold are system roles, in the Small Business chart and
+created on demand elsewhere. An existing top-level Cost of Goods Sold account (5010 in
+older business books) takes the role instead of a second one being made.
+
+### D81. FIFO and moving average in one pure replay
+
+`src/lib/inventory.ts` replays an item's movements in order. FIFO keeps layers (quantity
+and value) oldest first; a sale takes whole layers and then a share of the next,
+`value x taken / layer quantity` rounded half away from zero. Average keeps one running
+quantity and value, so the unit cost is recomputed by every receipt without rounding it;
+a sale costs `value x sold / on hand`, rounded the same way. In both, taking the last of a
+layer (or of the item) takes exactly the value left, so leftover cents stay with the
+stock and nothing is lost: the costs out always add up to the costs in. Units found in a
+count come in at the current average (or the last cost when none are on hand); a change in
+value is spread over FIFO layers by value with `allocateProRata` (largest remainders get
+the leftover cents).
+
+Movements on the same day go stock in, then value changes, then stock out, then in the
+order their sources were first saved and by line. So a same-day purchase always comes
+before the sale it supplies, and editing a document never reorders it among its day.
+
+### D82. Cost of goods sold in its own entry
+
+An invoice line with an inventory item credits income in the invoice's entry as before,
+and its cost goes into a separate entry of a new kind, `inventory` (linked from
+`documents.inventory_entry_id`): Dr the item's cost of goods sold account, with the line's
+class, Cr its inventory account, dated the invoice's date. Not in the invoice's own entry,
+because:
+
+- Cash basis drops invoice entries and spreads payments over the document's lines (D78).
+  Cost of goods sold inside it would vanish on cash basis, or need a second exception.
+  As its own entry it is simply part of the ledger on both bases (D87).
+- Costs change after posting (D83). Recosting then makes a new version of a small entry
+  the app owns, without touching the invoice's entry, its payments or its version history.
+- Voiding reverses it with the same mechanism as the invoice itself.
+
+The cost of goods sold account and class are kept on each sale movement when the invoice
+is saved, so changing an item's account applies to sales saved from then on, and a later
+recost doesn't move old sales to it. Like document entries, inventory entries can't be
+edited or reversed from the journal; the journal links them to their invoice or
+adjustment.
+
+A bill line with an inventory item needs no extra entry: its line in the bill's entry
+debits the item's inventory account (whatever account the line had picked) at the line's
+amount, and that is the purchase's cost.
+
+### D83. Backdating: replay, and new versions of the entries that changed
+
+Any change to a source (a bill, invoice or adjustment created, edited, voided, or moved to
+another date) rebuilds its movements and replays every item it touches, or touched before
+the change, from its first movement. Each sale or adjustment whose cost changed gets its
+entry brought in line: a new version with the change note "Cost recomputed", the same
+entry and number, the old version kept in its history. An entry left with no cost (its
+invoice voided, or its inventory line removed) is reversed on its own date, so it never
+counted; adding the item back posts a fresh entry. This is how a forgotten purchase dated
+last month lowers the cost of every FIFO sale after it, or moves the average.
+
+New versions rather than adjusting entries, because the cost of a sale on a date is a fact
+about that date: an adjusting entry dated today would leave last month's Profit and Loss
+wrong, and one dated back would just be a second copy of the same entry.
+
+At commit the database checks (0021) that each item's stock ledger adds up in position
+order (running quantity and value match every row, never below zero, nothing left with no
+quantity) and that every entry with stock movements posts exactly their costs to each
+inventory account. Only stock movements post to inventory accounts: journal entries, bank
+transactions, account adjustments, opening balance anchors and free-text document lines
+are refused there, so the inventory accounts always equal the valuation.
+
+### D84. Stock never goes below zero
+
+Selling more than is on hand is refused, rather than allowed at the last known cost and
+trued up when stock arrives. Negative stock needs a guessed cost, a later true-up entry
+whose date and amount are both judgment calls, and a valuation that can be negative; and
+it hides mistakes like a bill entered under the wrong item. Refusing keeps every cost
+exact. Since anything can be dated earlier, the fix is always available: enter the
+purchase or opening stock first. The check runs over the whole history, so a change that
+would leave a later sale short (voiding a purchase, moving it later, lowering its
+quantity, backdating a sale before stock arrived) is refused too, naming the date, the
+document and how many would be on hand.
+
+### D85. Documents that moved stock are voided on their own date
+
+Voiding normally reverses on a date you choose (D75). A bill or invoice that moved stock
+is voided on its own date instead, and its movements leave the stock ledger, as if it
+never happened. A later void date would mean the stock was there (or gone) in between,
+which for a purchase means taking a specific layer back out at a cost that may already be
+spread over sales. Returns are an inventory adjustment for now, and inventory lines need a
+quantity above zero.
+
+### D86. The costing method is fixed once stock moves
+
+`books.inventory_method` (fifo or average, fifo by default) can change only while the
+book has no stock movements; the app and a database trigger both refuse otherwise. A
+"change method as of a date" would need a transition (collapsing FIFO layers into one
+average, or splitting an average into a layer) and would still silently change every
+sale's cost if applied to the whole history. Real changes of method are rare and formal
+(in the US they need the tax authority's consent), and a new book is the clean way to
+start one. Likewise an item with stock movements keeps its type and inventory account.
+
+### D87. Inventory on cash basis
+
+Cash basis keeps inventory capitalized: a bill line with an inventory item stays as
+posted (Dr inventory, Cr Payable) on the bill's date, and the share of a bill payment
+spread to that line goes to Payable instead of the inventory account. So on cash basis
+Payable holds what is still owed for stock, the other bill lines count as paid, and the
+inventory accounts equal the valuation on both bases (a test checks it). Cost of goods
+sold and adjustments are `inventory` entries, not invoices or bills, so they count when
+the stock moves on both bases; an invoice's income still counts when it's paid. This
+matches how US small businesses using the cash method treat inventory (it stays an asset
+until sold), and how QuickBooks shows it.
+
+### D88. Cost of goods sold and Gross profit on the Profit and Loss
+
+Top-level expense accounts of the Cost of Goods Sold detail type (and everything under
+them) form their own group between Income and Expenses, followed by Gross profit, once
+there is an amount in them for the period. Expenses then total the rest; Net income is
+unchanged. The class and monthly columns split the same way, and so does the CSV.

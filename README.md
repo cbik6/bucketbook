@@ -34,6 +34,9 @@ your real bank accounts, running on your own server.
 - **Invoices and bills.** Bill customers, enter vendors' bills, and match the payments
   that arrive through the bank, with A/R and A/P aging and a cash or accrual switch on
   the reports.
+- **Items and inventory.** Products and services that fill in invoice and bill lines, and
+  stock costed by FIFO or average cost, with cost of goods sold, gross profit and an
+  inventory valuation that ties to the Balance Sheet.
 - **Multiple books, multiple people.** Keep your household and each business separate,
   and invite others with an Owner, Editor or Viewer role in each book.
 - **Your data, your server.** Plain Postgres with readable table names, installable on
@@ -378,6 +381,45 @@ the sender details printed on invoices, and the basis reports open on.
   spread over its lines in proportion, and Receivable and Payable are left out. A book
   without invoices or bills reports the same either way.
 
+## Items and inventory
+
+Books with invoices and bills also get **Items**: the products and services you buy and
+sell. Pick one on an invoice or bill line and it fills in the description, the price and
+the account. Lines without an item still work as before.
+
+- **Service** and **non-inventory** items just fill in lines. **Inventory** items also
+  keep count: a bill adds them to **Inventory Asset** at what the bill says, and an
+  invoice takes them out. Their cost moves to **Cost of Goods Sold** in an entry of its
+  own (linked from the invoice), on the invoice's date and with the line's class.
+- **Costing method.** Each book picks **FIFO** (the oldest stock sells first) or
+  **average cost** (the running average, updated with every purchase) in **Book settings
+  > Inventory**. It can change until the first stock moves, and then it stays, since
+  > changing it would change the cost of every sale already in the books.
+- **Earlier dates are fine.** Enter a purchase you forgot, or edit, void or backdate a
+  bill or invoice, and every later sale is recosted. Each changed cost of goods sold
+  entry gets a new version ("Cost recomputed"), so the old figures stay in its history.
+- **Stock never goes below zero.** A sale of more than you have on that date is refused,
+  saying how many were on hand. Enter the purchase (or opening stock) first; it can be
+  dated earlier.
+- **Voiding** a bill or invoice that moved stock undoes it on its own date, as if it never
+  happened, and recosts the sales after it. To send stock back to a vendor or take a
+  return, use an inventory adjustment.
+- **Adjust inventory** (on Items) records a count, loss or damage against an account you
+  pick (like a Shrinkage expense), a write-down of what stock is worth, or the stock you
+  already had, against Opening Balance Equity. Units taken out are costed like a sale.
+- Each item's page shows its **stock movements**: every purchase, sale and adjustment,
+  with the running quantity and value, and links to the invoice, bill and journal entry.
+- **Reports.** **Inventory valuation** shows each item's quantity, unit cost and value as
+  of any date, and its total equals Inventory Asset on the Balance Sheet for that date.
+  **Sales by item** shows quantity, revenue, cost of goods sold and margin. The Profit and
+  Loss shows Cost of goods sold as its own group, with **Gross profit**.
+- **Cash basis** keeps stock you buy as an asset until it sells, even before its bill is
+  paid (Accounts Payable then shows what you still owe for it), and counts its cost when
+  it sells, as most cash-basis businesses with inventory do.
+
+Only bills, invoices and adjustments post to inventory accounts; journal entries and bank
+transactions can't, so the stock and the books always agree. The database checks it too.
+
 ## People
 
 The person who sets up Bucketbook is its admin. Admins manage people from **People** in
@@ -520,8 +562,8 @@ Version 1 is complete:
 6. **Budgets and reports.**
 7. **Polish:** install as an app, demo book, CI and published images.
 
-Ideas for later (the schema leaves room): multiple currencies, inventory items on invoice
-and bill lines, customer credits, emailing invoices, importers from other apps.
+Ideas for later (the schema leaves room): multiple currencies, customer credits, emailing
+invoices, returns on invoice and bill lines, importers from other apps.
 
 To fix:
 
