@@ -29,6 +29,9 @@ import { inList } from "./sql-helpers";
  * bucket: money moving between buckets inside one real account (allocations
  * and manual moves). The real account's total never changes.
  * valuation: an investment account's change in market value, from a sync.
+ * invoice: an invoice you issued (debits Accounts Receivable, credits income).
+ * bill: a bill you entered (debits expenses, credits Accounts Payable).
+ * payment: money received on invoices or paid on bills, against a bank account.
  */
 export const ENTRY_KINDS = [
   "manual",
@@ -38,6 +41,9 @@ export const ENTRY_KINDS = [
   "transfer",
   "bucket",
   "valuation",
+  "invoice",
+  "bill",
+  "payment",
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 

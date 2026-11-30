@@ -412,13 +412,37 @@ export async function editEntry(
   });
 }
 
+/** Entries that belong to an invoice, bill or payment, changed only from that page. */
+export const DOCUMENT_ENTRY_KINDS: readonly EntryKind[] = ["invoice", "bill", "payment"];
+
+type ReverseInput = { entryDate?: string; memo?: string; confirmReconciled?: boolean };
+
 /** Posts a mirror-image entry that cancels the original as of `entryDate`. */
 export async function reverseEntry(
   db: Database,
   actor: Actor,
   bookId: string,
   entryId: string,
-  raw: { entryDate?: string; memo?: string; confirmReconciled?: boolean },
+  raw: ReverseInput,
+) {
+  return db.transaction(async (tx) => {
+    await loadBookForPosting(tx, bookId);
+    return reverseEntryInTx(tx, actor, bookId, entryId, raw);
+  });
+}
+
+/**
+ * Reverses an entry inside a transaction that has already locked the book.
+ * Entries of invoices, bills and payments are refused unless `forDocument` is
+ * set, which is how voiding one of those reaches here.
+ */
+export async function reverseEntryInTx(
+  tx: DbOrTx,
+  actor: Actor,
+  bookId: string,
+  entryId: string,
+  raw: ReverseInput,
+  options: { forDocument?: boolean } = {},
 ) {
   const parsed = z
     .object({
@@ -428,67 +452,71 @@ export async function reverseEntry(
     })
     .safeParse(raw);
   if (!parsed.success) throw new UserFacingError(parsed.error.issues[0]!.message, "entryDate");
-  return db.transaction(async (tx) => {
-    await loadBookForPosting(tx, bookId);
-    const { entry, reversedBy } = await loadEntryForChange(tx, bookId, entryId);
-    if (entry.kind === "reversal") {
-      throw new UserFacingError("A reversal can't be reversed. Post a new entry instead.");
-    }
-    if (entry.kind === "opening_balance") {
-      throw new UserFacingError(
-        "Bucketbook keeps opening balance entries in line with the Opening balances screen. Change or clear the amounts there instead.",
-      );
-    }
-    if (reversedBy) {
-      throw new UserFacingError(
-        `This entry was already reversed by ${formatEntryNumber(reversedBy.entryNumber)}.`,
-      );
-    }
-    await assertReconciledChangeConfirmed(tx, entryId, parsed.data.confirmReconciled);
-    const date = parsed.data.entryDate;
-    if (date < entry.entryDate) {
-      throw new UserFacingError(
-        `A reversal can't be dated before the original entry (${formatDate(entry.entryDate)}).`,
-        "entryDate",
-      );
-    }
-    const original = await currentLines(tx, entryId, entry.currentVersion);
-    const lines: ParsedLine[] = original.map((l) => ({
-      accountId: l.accountId,
-      debitCents: l.creditCents,
-      creditCents: l.debitCents,
-      memo: l.memo,
-    }));
-    const memo =
-      parsed.data.memo ||
-      `Reverses ${formatEntryNumber(entry.entryNumber)}${entry.memo ? `: ${entry.memo}` : ""}`;
-    const reversal = await createEntry(tx, {
-      actor,
-      bookId,
-      kind: "reversal",
-      entryDate: date,
-      payee: entry.payee,
-      memo: memo.slice(0, 500),
-      lines,
-      reversesEntryId: entryId,
-      changeNote: "Created as a reversal",
-    });
-    await recordAudit(tx, {
-      bookId,
-      userId: actor.userId,
-      entityType: "journal_entry",
-      entityId: entryId,
-      action: "reverse",
-      after: { reversedByEntryId: reversal.id, reversalDate: date },
-    });
-    // Bank transactions this entry recorded are no longer recorded: back to review.
-    const returned = await tx
-      .update(bankTransactions)
-      .set({ status: "review", entryId: null, postMethod: null })
-      .where(and(eq(bankTransactions.bookId, bookId), eq(bankTransactions.entryId, entryId)))
-      .returning({ id: bankTransactions.id });
-    return Object.assign(reversal, { returnedToReview: returned.length });
+  const { entry, reversedBy } = await loadEntryForChange(tx, bookId, entryId);
+  if (!options.forDocument && DOCUMENT_ENTRY_KINDS.includes(entry.kind as EntryKind)) {
+    throw new UserFacingError(
+      entry.kind === "payment"
+        ? "This entry records a payment. Void the payment from its invoice or bill instead, so the balance due stays right."
+        : `This entry posts ${entry.kind === "invoice" ? "an invoice" : "a bill"}. Void it from the ${entry.kind} page instead.`,
+    );
+  }
+  if (entry.kind === "reversal") {
+    throw new UserFacingError("A reversal can't be reversed. Post a new entry instead.");
+  }
+  if (entry.kind === "opening_balance") {
+    throw new UserFacingError(
+      "Bucketbook keeps opening balance entries in line with the Opening balances screen. Change or clear the amounts there instead.",
+    );
+  }
+  if (reversedBy) {
+    throw new UserFacingError(
+      `This entry was already reversed by ${formatEntryNumber(reversedBy.entryNumber)}.`,
+    );
+  }
+  await assertReconciledChangeConfirmed(tx, entryId, parsed.data.confirmReconciled);
+  const date = parsed.data.entryDate;
+  if (date < entry.entryDate) {
+    throw new UserFacingError(
+      `A reversal can't be dated before the original entry (${formatDate(entry.entryDate)}).`,
+      "entryDate",
+    );
+  }
+  const original = await currentLines(tx, entryId, entry.currentVersion);
+  const lines: ParsedLine[] = original.map((l) => ({
+    accountId: l.accountId,
+    debitCents: l.creditCents,
+    creditCents: l.debitCents,
+    memo: l.memo,
+  }));
+  const memo =
+    parsed.data.memo ||
+    `Reverses ${formatEntryNumber(entry.entryNumber)}${entry.memo ? `: ${entry.memo}` : ""}`;
+  const reversal = await createEntry(tx, {
+    actor,
+    bookId,
+    kind: "reversal",
+    entryDate: date,
+    payee: entry.payee,
+    memo: memo.slice(0, 500),
+    lines,
+    reversesEntryId: entryId,
+    changeNote: "Created as a reversal",
   });
+  await recordAudit(tx, {
+    bookId,
+    userId: actor.userId,
+    entityType: "journal_entry",
+    entityId: entryId,
+    action: "reverse",
+    after: { reversedByEntryId: reversal.id, reversalDate: date },
+  });
+  // Bank transactions this entry recorded are no longer recorded: back to review.
+  const returned = await tx
+    .update(bankTransactions)
+    .set({ status: "review", entryId: null, postMethod: null })
+    .where(and(eq(bankTransactions.bookId, bookId), eq(bankTransactions.entryId, entryId)))
+    .returning({ id: bankTransactions.id });
+  return Object.assign(reversal, { returnedToReview: returned.length });
 }
 
 // ---------------------------------------------------------------------------
@@ -1034,6 +1062,34 @@ async function assertBankLinksKept(tx: DbOrTx, entryId: string, lines: ParsedLin
 }
 
 /** editEntry's core, for callers that already hold a transaction (opening balances). */
+/**
+ * Saves a new version of an invoice's or bill's entry from lines the app
+ * computed, inside a transaction that has already locked the book.
+ */
+export async function reviseDocumentEntryInTx(
+  tx: DbOrTx,
+  actor: Actor,
+  bookId: string,
+  entryId: string,
+  input: { entryDate: string; payee: string | null; memo: string | null; lines: ParsedLine[] },
+) {
+  const result = await tx.execute<{ start_date: string }>(
+    sql`select start_date::text as start_date from books where id = ${bookId}`,
+  );
+  const book = { id: bookId, startDate: result.rows[0]!.start_date };
+  return editEntryInTx(tx, actor, book, entryId, {
+    entryDate: input.entryDate,
+    payee: input.payee,
+    memo: input.memo,
+    lines: input.lines.map((l) => ({
+      accountId: l.accountId,
+      debit: l.debitCents ? centsText(l.debitCents) : "",
+      credit: l.creditCents ? centsText(l.creditCents) : "",
+      memo: l.memo ?? "",
+    })),
+  });
+}
+
 async function editEntryInTx(
   tx: DbOrTx,
   actor: Actor,

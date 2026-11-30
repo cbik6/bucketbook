@@ -5,13 +5,30 @@ import type { ChartTemplate } from "./types";
 export const smallBusinessTemplate: ChartTemplate = {
   id: "small_business",
   label: "Small Business",
-  description: "A numbered chart for a sole proprietor or single-member LLC, cash basis.",
+  description:
+    "A numbered chart for a sole proprietor or single-member LLC, with invoices and bills.",
   accounts: {
     asset: [
+      {
+        code: "1200",
+        name: "Accounts Receivable",
+        subtype: "other_current_asset",
+        description: "What customers owe you on open invoices.",
+        systemRole: "accounts_receivable",
+      },
       { code: "1500", name: "Equipment", subtype: "fixed_asset" },
       { code: "1510", name: "Accumulated Depreciation", subtype: "fixed_asset" },
     ],
-    liability: [{ code: "2500", name: "Loans Payable", subtype: "loan" }],
+    liability: [
+      {
+        code: "2000",
+        name: "Accounts Payable",
+        subtype: "other_current_liability",
+        description: "What you owe vendors on unpaid bills.",
+        systemRole: "accounts_payable",
+      },
+      { code: "2500", name: "Loans Payable", subtype: "loan" },
+    ],
     equity: [
       ...systemEquityAccounts({ opening: "3000", retained: "3900" }),
       { code: "3100", name: "Owner Contributions", subtype: "owner_equity" },

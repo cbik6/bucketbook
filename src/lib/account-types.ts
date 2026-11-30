@@ -88,12 +88,15 @@ export function subtypeLabel(type: AccountType, subtype: string): string {
 /**
  * Accounts the app itself depends on. Each role exists at most once per book.
  * Phase 2 posts opening balances to `opening_balance_equity`; reports close net
- * income into `retained_earnings`.
+ * income into `retained_earnings`. Invoices post to `accounts_receivable` and
+ * bills to `accounts_payable`.
  */
 export const SYSTEM_ROLES = [
   "opening_balance_equity",
   "retained_earnings",
   "unrealized_gains",
+  "accounts_receivable",
+  "accounts_payable",
 ] as const;
 export type SystemRole = (typeof SYSTEM_ROLES)[number];
 
@@ -102,3 +105,11 @@ export type BookTemplate = (typeof BOOK_TEMPLATES)[number];
 
 export const BOOK_ROLES = ["owner", "editor", "viewer"] as const;
 export type BookRole = (typeof BOOK_ROLES)[number];
+
+/**
+ * How reports count income and expenses. Accrual is the ledger as posted;
+ * cash shows invoices and bills only as they are paid (see src/server/reports/cash-basis.ts).
+ */
+export const REPORT_BASES = ["accrual", "cash"] as const;
+export type ReportBasis = (typeof REPORT_BASES)[number];
+export const isReportBasis = (v: unknown): v is ReportBasis => v === "accrual" || v === "cash";

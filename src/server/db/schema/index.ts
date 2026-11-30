@@ -10,3 +10,4 @@ export * from "./buckets";
 export * from "./reconcile";
 export * from "./budgets";
 export * from "./people";
+export * from "./documents";

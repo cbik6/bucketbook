@@ -21,6 +21,7 @@ import {
   journalEntries,
 } from "../db/schema";
 import { NotFoundError, UserFacingError } from "../errors";
+import { openDocuments, paymentForEntry, postPaymentInTx, voidPayment } from "../documents/service";
 import { createEntry, loadBookForPosting, reverseEntry, validateLines } from "../ledger/service";
 import { allocateDepositInTx, unassignedOf } from "../buckets/service";
 import {
@@ -137,7 +138,7 @@ async function markPosted(
   actor: Actor,
   item: ItemRow,
   entryId: string,
-  method: "approved" | "transfer" | "linked",
+  method: "approved" | "transfer" | "linked" | "payment",
 ) {
   await tx
     .update(bankTransactions)
@@ -346,7 +347,8 @@ async function saveRuleForPayee(
 export type Decision =
   | { id: string; kind: "account"; accountId?: string; payee?: string }
   | { id: string; kind: "transfer"; partnerId: string }
-  | { id: string; kind: "link"; entryId: string };
+  | { id: string; kind: "link"; entryId: string }
+  | { id: string; kind: "payment"; documentIds: string[] };
 
 /**
  * Approves several transactions, each in its own database transaction so one
@@ -369,6 +371,8 @@ export async function applyDecisions(
         done.add(d.partnerId);
       } else if (d.kind === "link") {
         await linkToEntry(db, actor, bookId, d.id, d.entryId);
+      } else if (d.kind === "payment") {
+        await recordPaymentFromReview(db, actor, bookId, d.id, { documentIds: d.documentIds });
       } else {
         await approveItem(db, actor, bookId, d.id, { accountId: d.accountId, payee: d.payee });
       }
@@ -584,6 +588,103 @@ export async function linkToEntry(
   });
 }
 
+const reviewPaymentSchema = z.object({
+  /** Pay these documents in full... */
+  documentIds: z.array(z.string()).max(50).optional(),
+  /** ...or apply these amounts (a partial payment). */
+  applications: z
+    .array(z.object({ documentId: z.string(), amount: z.string() }))
+    .max(50)
+    .optional(),
+  bucketId: z.string().optional(),
+});
+
+/**
+ * Records a bank deposit as money received on invoices, or a withdrawal as a
+ * payment of bills. The payment's entry is the bank transaction's entry, so the
+ * money is counted once: it clears Receivable (or Payable) instead of being
+ * income (or an expense) a second time. What is applied has to add up to the
+ * bank's amount exactly.
+ */
+export async function recordPaymentFromReview(
+  db: Database,
+  actor: Actor,
+  bookId: string,
+  itemId: string,
+  raw: unknown,
+) {
+  const parsed = reviewPaymentSchema.safeParse(raw);
+  if (!parsed.success) throw new UserFacingError(parsed.error.issues[0]!.message);
+  const input = parsed.data;
+  return db.transaction(async (tx) => {
+    await loadBookForPosting(tx, bookId);
+    const item = await lockItem(tx, bookId, itemId);
+    assertReviewable(item);
+    const kind = item.amountCents > 0 ? "received" : "made";
+    const docKind = kind === "received" ? "invoice" : "bill";
+    const size = Math.abs(item.amountCents);
+    const open = await openDocuments(tx, bookId, docKind);
+    let applications: { documentId: string; amount: string }[];
+    if (input.applications?.length) {
+      applications = input.applications;
+    } else {
+      const ids = input.documentIds ?? [];
+      applications = ids.map((id) => {
+        const doc = open.find((d) => d.id === id);
+        if (!doc) {
+          throw new UserFacingError(
+            `That ${docKind} isn't open any more, or isn't ${kind === "received" ? "an invoice" : "a bill"}.`,
+          );
+        }
+        return { documentId: id, amount: centsText(doc.balanceCents) };
+      });
+    }
+    const docs = applications.map((a) => open.find((d) => d.id === a.documentId));
+    if (applications.length === 0 || docs.some((d) => !d)) {
+      throw new UserFacingError(`Pick the ${docKind}s this pays.`);
+    }
+    const payeeIds = new Set(docs.map((d) => d!.payeeId));
+    if (payeeIds.size > 1) {
+      throw new UserFacingError(
+        `One payment can only pay ${docKind}s of one ${docKind === "invoice" ? "customer" : "vendor"}.`,
+      );
+    }
+    let total = 0;
+    for (const a of applications) {
+      try {
+        total += parseCents(a.amount);
+      } catch {
+        throw new UserFacingError("Enter amounts like 125 or 82.50.");
+      }
+    }
+    if (total !== size) {
+      throw new UserFacingError(
+        `The ${docKind}s add up to ${formatCents(total)} but the bank shows ${formatCents(size)}. A payment has to match the bank's amount exactly.`,
+      );
+    }
+    const side = await bankLineAccount(
+      tx,
+      item.accountId,
+      input.bucketId || item.suggestedBucketId,
+    );
+    const { payment, entry } = await postPaymentInTx(tx, actor, bookId, {
+      kind,
+      payeeId: docs[0]!.payeeId,
+      paymentDate: item.postedDate,
+      accountId: item.accountId,
+      moneyLineAccountId: side.lineAccountId,
+      reference: null,
+      memo: null,
+      applications,
+    });
+    await markPosted(tx, actor, item, entry.id, "payment");
+    await allocateIfDeposit(tx, actor, bookId, side, item);
+    // Next time this bank text shows up, it's this customer or vendor.
+    await learnPayeeMatch(tx, bookId, bankText(item.description, item.payee), payment.payeeId);
+    return { payment, entry, numbers: docs.map((d) => d!.number) };
+  });
+}
+
 export async function excludeItem(db: Database, actor: Actor, bookId: string, itemId: string) {
   return db.transaction(async (tx) => {
     const item = await lockItem(tx, bookId, itemId);
@@ -779,6 +880,95 @@ export async function linkRecordedTransfers(tx: DbOrTx, bookId: string, itemIds:
   return linked;
 }
 
+export type PaymentMatch = {
+  payeeId: string;
+  payeeName: string;
+  documents: { id: string; number: string; dueDate: string; balanceCents: number }[];
+  /** The bank text names this customer or vendor (or was learned to mean them). */
+  payeeMatched: boolean;
+};
+
+/** Lowercase words of a name, for spotting it in bank text. */
+const nameWords = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !["inc", "llc", "the", "and", "ltd", "corp", "co"].includes(w));
+
+/**
+ * Open invoices or bills a bank transaction could be paying: one document whose
+ * balance is the bank's amount, or several of one customer's (or vendor's) that
+ * add up to it. Ones whose customer or vendor the bank text names come first.
+ * Nothing is chosen for you; the queue only offers these.
+ */
+export async function paymentMatchesFor(
+  db: DbOrTx,
+  bookId: string,
+  items: Pick<ItemRow, "id" | "amountCents" | "postedDate" | "description" | "payee">[],
+  learned: Map<string, PayeeRef> = new Map(),
+): Promise<Map<string, PaymentMatch[]>> {
+  const out = new Map<string, PaymentMatch[]>();
+  if (items.length === 0) return out;
+  const [invoices, bills] = await Promise.all([
+    openDocuments(db, bookId, "invoice"),
+    openDocuments(db, bookId, "bill"),
+  ]);
+  if (invoices.length === 0 && bills.length === 0) return out;
+  for (const item of items) {
+    const pool = (item.amountCents > 0 ? invoices : bills).filter(
+      (d) => d.issueDate <= item.postedDate,
+    );
+    if (pool.length === 0) continue;
+    const size = Math.abs(item.amountCents);
+    const text = bankText(item.description, item.payee).toLowerCase();
+    const learnedId = learned.get(bankText(item.description, item.payee))?.id;
+    const named = (payeeId: string, payeeName: string) =>
+      payeeId === learnedId ||
+      (() => {
+        const words = nameWords(payeeName);
+        return words.length > 0 && words.every((w) => text.includes(w));
+      })();
+    const matches: PaymentMatch[] = [];
+    for (const d of pool.filter((d) => d.balanceCents === size)) {
+      matches.push({
+        payeeId: d.payeeId,
+        payeeName: d.payeeName,
+        documents: [
+          { id: d.id, number: d.number, dueDate: d.dueDate, balanceCents: d.balanceCents },
+        ],
+        payeeMatched: named(d.payeeId, d.payeeName),
+      });
+    }
+    // All of one payee's open documents together, when that is the amount.
+    const byPayee = new Map<string, typeof pool>();
+    for (const d of pool) byPayee.set(d.payeeId, [...(byPayee.get(d.payeeId) ?? []), d]);
+    for (const docs of byPayee.values()) {
+      if (docs.length < 2 || docs.length > 20) continue;
+      if (docs.reduce((n, d) => n + d.balanceCents, 0) !== size) continue;
+      matches.push({
+        payeeId: docs[0]!.payeeId,
+        payeeName: docs[0]!.payeeName,
+        documents: docs.map((d) => ({
+          id: d.id,
+          number: d.number,
+          dueDate: d.dueDate,
+          balanceCents: d.balanceCents,
+        })),
+        payeeMatched: named(docs[0]!.payeeId, docs[0]!.payeeName),
+      });
+    }
+    matches.sort(
+      (a, b) =>
+        Number(b.payeeMatched) - Number(a.payeeMatched) ||
+        a.documents.length - b.documents.length ||
+        a.documents[0]!.dueDate.localeCompare(b.documents[0]!.dueDate),
+    );
+    if (matches.length) out.set(item.id, matches.slice(0, 4));
+  }
+  return out;
+}
+
 export type QueueTab = "review" | "pending" | "posted" | "excluded";
 
 export type QueueItem = {
@@ -818,6 +1008,8 @@ export type QueueItem = {
     partnerCounterpartAccountId: string | null;
   } | null;
   linkCandidates: LinkCandidate[];
+  /** Open invoices (for a deposit) or bills (for a withdrawal) this could pay. */
+  paymentMatches: PaymentMatch[];
   attachmentCount: number;
   /** What your history says, when no rule decides: a confident guess, and likely picks. */
   guess: LearnedGuess | null;
@@ -916,6 +1108,16 @@ export async function listQueue(
         )
       : new Map<string, PayeeRef>();
 
+  const paymentMatches =
+    tab === "review"
+      ? await paymentMatchesFor(
+          db,
+          bookId,
+          rows.map((r) => r.item),
+          payeeMatches,
+        )
+      : new Map<string, PaymentMatch[]>();
+
   return rows.map(({ item, accountName, entryNumber, entryKind, ruleName, attachmentCount }) => {
     const partner = transfers.get(item.id);
     const learned =
@@ -967,6 +1169,7 @@ export async function listQueue(
           }
         : null,
       linkCandidates: links.get(item.id) ?? [],
+      paymentMatches: paymentMatches.get(item.id) ?? [],
       attachmentCount: Number(attachmentCount),
       guess: learned?.guess ?? null,
       likely: learned?.likely ?? [],
@@ -1086,6 +1289,13 @@ export async function undoApproval(db: Database, actor: Actor, bookId: string, e
     .from(journalEntries)
     .where(and(eq(journalEntries.id, entryId), eq(journalEntries.bookId, bookId)));
   if (!entry) throw new NotFoundError("That journal entry");
+  if (entry.kind === "payment") {
+    // A payment recorded from review: void it, which sends the bank transaction back.
+    const payment = await paymentForEntry(db, bookId, entry.id);
+    if (!payment) throw new UserFacingError("Only approvals from review can be undone here.");
+    await voidPayment(db, actor, bookId, payment.id, { voidDate: entry.entryDate });
+    return { books: [bookId] };
+  }
   if (entry.kind !== "bank" && entry.kind !== "transfer") {
     throw new UserFacingError("Only approvals from review can be undone here.");
   }

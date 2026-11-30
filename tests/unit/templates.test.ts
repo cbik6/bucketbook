@@ -41,14 +41,39 @@ describe.each(BOOK_TEMPLATES)("%s template", (id) => {
     for (const { a, type } of all) expect(isSubtypeOf(type, a.subtype), a.name).toBe(true);
   });
 
-  it("has exactly one account for each system role, at the top level of Equity", () => {
+  it("has exactly one account for each equity system role, at the top level of Equity", () => {
     // Unrealized gains is created the first time an investment account needs it.
-    for (const role of SYSTEM_ROLES.filter((r) => r !== "unrealized_gains")) {
+    for (const role of ["opening_balance_equity", "retained_earnings"] as const) {
       const matches = all.filter(({ a }) => a.systemRole === role);
       expect(matches, role).toHaveLength(1);
       expect(matches[0]!.type).toBe("equity");
       expect(template.accounts.equity).toContain(matches[0]!.a);
     }
+  });
+
+  it("uses each system role at most once, at the top level of the right type", () => {
+    const expected = {
+      opening_balance_equity: "equity",
+      retained_earnings: "equity",
+      unrealized_gains: "equity",
+      accounts_receivable: "asset",
+      accounts_payable: "liability",
+    } as const satisfies Record<(typeof SYSTEM_ROLES)[number], AccountType>;
+    for (const role of SYSTEM_ROLES) {
+      const matches = all.filter(({ a }) => a.systemRole === role);
+      expect(matches.length, role).toBeLessThanOrEqual(1);
+      if (matches[0]) {
+        expect(matches[0].type).toBe(expected[role]);
+        expect(template.accounts[expected[role]]).toContain(matches[0].a);
+      }
+    }
+  });
+
+  it("has receivables and payables in the business chart only", () => {
+    const roles = all.map(({ a }) => a.systemRole);
+    const business = id === "small_business";
+    expect(roles.includes("accounts_receivable")).toBe(business);
+    expect(roles.includes("accounts_payable")).toBe(business);
   });
 
   it("has unique sibling names (case-insensitive), as the database requires", () => {

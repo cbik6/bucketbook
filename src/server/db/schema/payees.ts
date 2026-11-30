@@ -1,6 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
+  check,
   index,
+  integer,
   pgTable,
   primaryKey,
   text,
@@ -25,10 +28,24 @@ export const payees = pgTable(
       .notNull()
       .references(() => books.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    /** The category this payee usually goes to, suggested in review. */
+    /**
+     * The category this payee usually goes to, suggested in review. It is also
+     * the first line's account on a new invoice (when it's an income account)
+     * or bill (when it's an expense account).
+     */
     defaultAccountId: uuid("default_account_id").references(() => accounts.id, {
       onDelete: "set null",
     }),
+    /** Someone you invoice. Shown on Customers. */
+    isCustomer: boolean("is_customer").notNull().default(false),
+    /** Someone who bills you. Shown on Vendors. */
+    isVendor: boolean("is_vendor").notNull().default(false),
+    email: text("email"),
+    phone: text("phone"),
+    /** Mailing address as typed, several lines. Printed on invoices. */
+    address: text("address"),
+    /** Payment terms in days for this customer or vendor; the book's default when null. */
+    termsDays: integer("terms_days"),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -36,7 +53,13 @@ export const payees = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [uniqueIndex("payees_book_name_key").on(t.bookId, sql`lower(${t.name})`)],
+  (t) => [
+    uniqueIndex("payees_book_name_key").on(t.bookId, sql`lower(${t.name})`),
+    check(
+      "payees_terms_days_check",
+      sql`${t.termsDays} is null or ${t.termsDays} between 0 and 365`,
+    ),
+  ],
 );
 
 /**

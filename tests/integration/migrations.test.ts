@@ -88,6 +88,30 @@ describe("migrations", () => {
     expect(await accountNetCents(getDb(), id("Credit Card"))).toBe(-20000);
   });
 
+  it("0020 turns on invoices and bills for business books only", async () => {
+    const home = await makeBook("Home");
+    const [biz] = await getDb()
+      .insert(books)
+      .values({ name: "LLC", template: "small_business", startDate: "2026-01-01" })
+      .returning();
+    expect(biz!.invoicesEnabled).toBe(false);
+    const sqlText = readFileSync("drizzle/0020_invoices_bills.sql", "utf8");
+    for (const statement of sqlText.split("--> statement-breakpoint")) {
+      if (statement.includes('UPDATE "books" SET "invoices_enabled"')) {
+        await getPool().query(statement);
+      }
+    }
+    const after = await getDb().select().from(books);
+    expect(after.find((b) => b.id === biz!.id)!.invoicesEnabled).toBe(true);
+    expect(after.find((b) => b.id === home.id)!).toMatchObject({
+      invoicesEnabled: false,
+      reportBasis: "accrual",
+      invoicePrefix: "INV-",
+      invoiceNextNumber: 1001,
+      defaultTermsDays: 30,
+    });
+  });
+
   it("have been applied and are safe to run again", async () => {
     const before = await appliedMigrationCount(getPool());
     expect(before).toBeGreaterThan(0);
@@ -116,6 +140,8 @@ describe("migrations", () => {
       "bucket_rules",
       "budgets",
       "csv_presets",
+      "document_lines",
+      "documents",
       "invitations",
       "journal_entries",
       "journal_entry_versions",
@@ -124,6 +150,8 @@ describe("migrations", () => {
       "opening_balances",
       "payee_matches",
       "payees",
+      "payment_applications",
+      "payments",
       "reconciliation_items",
       "reconciliations",
       "simplefin_connections",

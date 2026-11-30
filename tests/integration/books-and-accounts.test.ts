@@ -52,8 +52,20 @@ describe("creating a book from a template", () => {
         .filter((r) => r.systemRole)
         .map((r) => r.systemRole)
         .sort();
-      expect(roles).toEqual(["opening_balance_equity", "retained_earnings"]);
-      expect(rows.filter((r) => r.isSystem)).toHaveLength(2);
+      // Business books also get Receivable and Payable, for invoices and bills.
+      const business = template === "small_business";
+      expect(roles).toEqual(
+        business
+          ? [
+              "accounts_payable",
+              "accounts_receivable",
+              "opening_balance_equity",
+              "retained_earnings",
+            ]
+          : ["opening_balance_equity", "retained_earnings"],
+      );
+      expect(rows.filter((r) => r.isSystem)).toHaveLength(business ? 4 : 2);
+      expect(book.invoicesEnabled).toBe(business);
 
       // Children keep their parent's type.
       const byId = new Map(rows.map((r) => [r.id, r]));

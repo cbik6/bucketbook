@@ -3,7 +3,7 @@ import { z } from "zod";
 import { storeKey } from "@/lib/category-learner";
 import { recordAudit } from "../audit/record";
 import type { Database, DbOrTx } from "../db/client";
-import { accounts, journalEntries, payeeMatches, payees } from "../db/schema";
+import { accounts, documents, journalEntries, payeeMatches, payees, payments } from "../db/schema";
 import { NotFoundError, UserFacingError } from "../errors";
 
 /**
@@ -400,6 +400,20 @@ export async function mergePayees(
       .update(payeeMatches)
       .set({ payeeId: into.id })
       .where(eq(payeeMatches.payeeId, from.id));
+    // Invoices, bills and payments move too, with the customer and vendor details.
+    await tx.update(documents).set({ payeeId: into.id }).where(eq(documents.payeeId, from.id));
+    await tx.update(payments).set({ payeeId: into.id }).where(eq(payments.payeeId, from.id));
+    await tx
+      .update(payees)
+      .set({
+        isCustomer: into.isCustomer || from.isCustomer,
+        isVendor: into.isVendor || from.isVendor,
+        email: into.email ?? from.email,
+        phone: into.phone ?? from.phone,
+        address: into.address ?? from.address,
+        termsDays: into.termsDays ?? from.termsDays,
+      })
+      .where(eq(payees.id, into.id));
     if (!into.defaultAccountId && from.defaultAccountId) {
       await tx
         .update(payees)
@@ -454,4 +468,205 @@ export async function removePayeeMatch(
       after: { name: payee.name, match: null },
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// Customers and vendors
+// ---------------------------------------------------------------------------
+
+export type ContactRole = "customer" | "vendor";
+
+const contactSchema = z.object({
+  name: payeeNameSchema,
+  email: z
+    .string()
+    .trim()
+    .max(200, "Keep the email under 200 characters.")
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "That email doesn't look right.")
+    .default(""),
+  phone: z.string().trim().max(50, "Keep the phone number under 50 characters.").default(""),
+  address: z.string().trim().max(500, "Keep the address under 500 characters.").default(""),
+  /** Days, or "" for the book's default. */
+  termsDays: z
+    .string()
+    .default("")
+    .refine((v) => v === "" || (/^\d{1,3}$/.test(v) && Number(v) <= 365), "Pick the terms."),
+  defaultAccountId: z.string().nullish(),
+});
+
+export type ContactInput = z.input<typeof contactSchema>;
+
+/**
+ * Adds or edits a customer or vendor. They are payees with contact details and
+ * a flag, so a store you already pay can become a vendor without a second list.
+ * Adding a name that is already a payee marks that payee instead of making a twin.
+ */
+export async function saveContact(
+  db: Database,
+  actor: Actor,
+  bookId: string,
+  role: ContactRole,
+  payeeId: string | null,
+  raw: unknown,
+) {
+  const parsed = contactSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new UserFacingError(
+      parsed.error.issues[0]!.message,
+      String(parsed.error.issues[0]!.path[0] ?? ""),
+    );
+  }
+  const input = parsed.data;
+  return db.transaction(async (tx) => {
+    let existing: typeof payees.$inferSelect | null = null;
+    if (payeeId) existing = await loadPayee(tx, bookId, payeeId);
+    else {
+      const found = await findByName(tx, bookId, input.name);
+      if (found) existing = await loadPayee(tx, bookId, found.id);
+    }
+    if (existing && input.name !== existing.name) {
+      await assertNameFree(tx, bookId, input.name, existing.id);
+    }
+    const defaultAccountId =
+      input.defaultAccountId === undefined
+        ? (existing?.defaultAccountId ?? null)
+        : await checkDefaultAccount(tx, bookId, input.defaultAccountId || null);
+    const values = {
+      name: input.name,
+      email: input.email || null,
+      phone: input.phone || null,
+      address: input.address || null,
+      termsDays: input.termsDays === "" ? null : Number(input.termsDays),
+      defaultAccountId,
+      ...(role === "customer" ? { isCustomer: true } : { isVendor: true }),
+      archivedAt: null,
+    };
+    if (!existing) {
+      const [row] = await tx
+        .insert(payees)
+        .values({ bookId, ...values })
+        .returning();
+      await recordAudit(tx, {
+        bookId,
+        userId: actor.userId,
+        entityType: "payee",
+        entityId: row!.id,
+        action: "create",
+        after: { ...values, role },
+      });
+      return row!;
+    }
+    const [row] = await tx.update(payees).set(values).where(eq(payees.id, existing.id)).returning();
+    if (values.name !== existing.name) {
+      await tx
+        .update(journalEntries)
+        .set({ payee: values.name })
+        .where(eq(journalEntries.payeeId, existing.id));
+    }
+    await recordAudit(tx, {
+      bookId,
+      userId: actor.userId,
+      entityType: "payee",
+      entityId: existing.id,
+      action: "update",
+      before: {
+        name: existing.name,
+        email: existing.email,
+        phone: existing.phone,
+        address: existing.address,
+        termsDays: existing.termsDays,
+        isCustomer: existing.isCustomer,
+        isVendor: existing.isVendor,
+      },
+      after: { ...values, role },
+    });
+    return row!;
+  });
+}
+
+export type ContactRow = typeof payees.$inferSelect & {
+  openCount: number;
+  openCents: number;
+  overdueCents: number;
+};
+
+/** Customers or vendors with what is open on their invoices or bills. */
+export async function listContacts(
+  db: DbOrTx,
+  bookId: string,
+  role: ContactRole,
+  today: string,
+): Promise<ContactRow[]> {
+  const kind = role === "customer" ? "invoice" : "bill";
+  const rows = await db
+    .select()
+    .from(payees)
+    .where(
+      and(
+        eq(payees.bookId, bookId),
+        role === "customer" ? eq(payees.isCustomer, true) : eq(payees.isVendor, true),
+      ),
+    )
+    .orderBy(asc(sql`lower(${payees.name})`));
+  const open = await db.execute<{
+    payee_id: string;
+    n: number;
+    open: string;
+    overdue: string;
+  }>(sql`
+    select payee_id, count(*)::int as n, sum(total_cents - paid_cents)::text as open,
+           coalesce(sum(total_cents - paid_cents) filter (where due_date < ${today}::date), 0)::text as overdue
+    from documents
+    where book_id = ${bookId} and kind = ${kind} and status in ('open', 'partial')
+    group by payee_id
+  `);
+  const byId = new Map(open.rows.map((r) => [r.payee_id, r]));
+  return rows.map((p) => {
+    const o = byId.get(p.id);
+    return {
+      ...p,
+      openCount: Number(o?.n ?? 0),
+      openCents: Number(o?.open ?? 0),
+      overdueCents: Number(o?.overdue ?? 0),
+    };
+  });
+}
+
+export type ContactChoice = {
+  id: string;
+  name: string;
+  /** Already a customer (or vendor), listed first. */
+  flagged: boolean;
+  termsDays: number | null;
+  defaultAccountId: string | null;
+  archived: boolean;
+};
+
+/** Customer or vendor choices for an invoice or bill form: every payee, flagged ones marked. */
+export async function contactChoices(
+  db: DbOrTx,
+  bookId: string,
+  role: ContactRole,
+): Promise<ContactChoice[]> {
+  const rows = await db
+    .select({
+      id: payees.id,
+      name: payees.name,
+      isCustomer: payees.isCustomer,
+      isVendor: payees.isVendor,
+      termsDays: payees.termsDays,
+      defaultAccountId: payees.defaultAccountId,
+      archivedAt: payees.archivedAt,
+    })
+    .from(payees)
+    .where(eq(payees.bookId, bookId))
+    .orderBy(asc(sql`lower(${payees.name})`));
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    flagged: role === "customer" ? r.isCustomer : r.isVendor,
+    termsDays: r.termsDays,
+    defaultAccountId: r.defaultAccountId,
+    archived: Boolean(r.archivedAt),
+  }));
 }

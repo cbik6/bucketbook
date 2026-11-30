@@ -165,8 +165,11 @@ export type BankTxSource = (typeof BANK_TX_SOURCES)[number];
 export const BANK_TX_STATUSES = ["pending", "review", "posted", "excluded", "removed"] as const;
 export type BankTxStatus = (typeof BANK_TX_STATUSES)[number];
 
-/** approved: categorized in review. transfer: matched with the other side. linked: matched to an entry that already existed. */
-export const POST_METHODS = ["approved", "transfer", "linked"] as const;
+/**
+ * approved: categorized in review. transfer: matched with the other side. linked: matched
+ * to an entry that already existed. payment: recorded as a payment on invoices or bills.
+ */
+export const POST_METHODS = ["approved", "transfer", "linked", "payment"] as const;
 export type PostMethod = (typeof POST_METHODS)[number];
 
 /**

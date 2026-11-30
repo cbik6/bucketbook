@@ -20,10 +20,14 @@ import {
   bucketRules,
   budgets,
   csvPresets,
+  documentLines,
+  documents,
   journalEntries,
   journalEntryVersions,
   journalLines,
   loans,
+  paymentApplications,
+  payments,
   reconciliationItems,
   reconciliations,
 } from "../db/schema";
@@ -74,7 +78,13 @@ export async function createBook(
   return db.transaction(async (tx) => {
     const [book] = await tx
       .insert(books)
-      .values({ name: input.name, template: input.template, startDate: input.startDate })
+      .values({
+        name: input.name,
+        template: input.template,
+        startDate: input.startDate,
+        // Business books show invoices and bills from the start.
+        invoicesEnabled: input.template === "small_business",
+      })
       .returning();
     await tx.insert(bookMembers).values({ bookId: book!.id, userId: actor.userId, role: "owner" });
     await recordAudit(tx, {
@@ -303,6 +313,10 @@ export async function deleteBook(
     await tx
       .delete(bookCounterparts)
       .where(or(eq(bookCounterparts.bookId, bookId), eq(bookCounterparts.otherBookId, bookId)));
+    await tx.delete(paymentApplications).where(eq(paymentApplications.bookId, bookId));
+    await tx.delete(payments).where(eq(payments.bookId, bookId));
+    await tx.delete(documentLines).where(eq(documentLines.bookId, bookId));
+    await tx.delete(documents).where(eq(documents.bookId, bookId));
     await tx.delete(journalLines).where(eq(journalLines.bookId, bookId));
     const entries = tx
       .select({ id: journalEntries.id })

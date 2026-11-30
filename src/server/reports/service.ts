@@ -1,14 +1,16 @@
 import { and, asc, eq, gte, lte } from "drizzle-orm";
 import { sql } from "drizzle-orm";
-import { type AccountType, NORMAL_BALANCE } from "@/lib/account-types";
+import { type AccountType, NORMAL_BALANCE, type ReportBasis } from "@/lib/account-types";
 import { goalProgress } from "@/lib/buckets";
 import type { DbOrTx } from "../db/client";
 import { accounts, budgets } from "../db/schema";
+import { cashAdjustments } from "./cash-basis";
 
 /**
  * Reports read the `ledger_lines` view (current lines only). Amounts are
  * returned in each account's natural direction: income and liabilities grow
- * with credits, assets and expenses with debits.
+ * with credits, assets and expenses with debits. On cash basis, invoices and
+ * bills count only as they are paid (see cash-basis.ts).
  */
 
 type AccountRow = typeof accounts.$inferSelect;
@@ -38,6 +40,7 @@ async function netByAccount(
   bookId: string,
   range: { from?: string; to?: string },
   byMonth = false,
+  basis: ReportBasis = "accrual",
 ) {
   const filters = [sql`book_id = ${bookId}`];
   if (range.from) filters.push(sql`entry_date >= ${range.from}`);
@@ -48,7 +51,13 @@ async function netByAccount(
     from ledger_lines where ${sql.join(filters, sql` and `)}
     group by 1, 2
   `);
-  return result.rows.map((r) => ({ accountId: r.account_id, month: r.month, net: Number(r.net) }));
+  const rows = result.rows.map((r) => ({
+    accountId: r.account_id,
+    month: r.month,
+    net: Number(r.net),
+  }));
+  if (basis === "accrual") return rows;
+  return [...rows, ...(await cashAdjustments(db, bookId, range, byMonth))];
 }
 
 /** Builds report lines for the given account types in chart order with rollups. */
@@ -123,10 +132,10 @@ export async function profitAndLoss(
   db: DbOrTx,
   bookId: string,
   range: { from: string; to: string },
-  options: { monthly?: boolean } = {},
+  options: { monthly?: boolean; basis?: ReportBasis } = {},
 ) {
   const all = await db.select().from(accounts).where(eq(accounts.bookId, bookId));
-  const rows = await netByAccount(db, bookId, range, options.monthly);
+  const rows = await netByAccount(db, bookId, range, options.monthly, options.basis);
   const typeOf = new Map(all.map((a) => [a.id, a.type]));
   const amounts = new Map<string, number>();
   const columns = new Map<string, Map<string, number>>();
@@ -175,25 +184,60 @@ export async function profitAndLoss(
  * equity lines: Retained earnings (before this calendar year) and Net income
  * (this year so far). Assets always equal liabilities plus equity.
  */
-export async function balanceSheet(db: DbOrTx, bookId: string, asOf: string) {
+export async function balanceSheet(
+  db: DbOrTx,
+  bookId: string,
+  asOf: string,
+  options: { basis?: ReportBasis } = {},
+) {
   const all = await db.select().from(accounts).where(eq(accounts.bookId, bookId));
   const typeOf = new Map(all.map((a) => [a.id, a.type]));
   const yearStart = `${asOf.slice(0, 4)}-01-01`;
-  const rows = await netByAccount(db, bookId, { to: asOf });
-  const thisYear = await netByAccount(db, bookId, { from: yearStart, to: asOf });
+  const rows = await netByAccount(db, bookId, { to: asOf }, false, options.basis);
+  const thisYear = await netByAccount(
+    db,
+    bookId,
+    { from: yearStart, to: asOf },
+    false,
+    options.basis,
+  );
   const amounts = new Map<string, number>();
   let earningsAll = 0;
   for (const r of rows) {
     const type = typeOf.get(r.accountId)!;
     if (type === "income" || type === "expense") earningsAll -= r.net;
-    else amounts.set(r.accountId, natural(type, r.net));
+    else amounts.set(r.accountId, (amounts.get(r.accountId) ?? 0) + natural(type, r.net));
   }
+  // On cash basis, Receivable and Payable hold nothing from documents; in a book that
+  // has documents, they are left off when empty.
+  const hasDocuments =
+    options.basis === "cash" &&
+    (
+      await db.execute<{ hit: boolean }>(
+        sql`select exists (select 1 from documents where book_id = ${bookId}) as hit`,
+      )
+    ).rows[0]?.hit;
+  const hide = new Set(
+    hasDocuments
+      ? all
+          .filter(
+            (a) =>
+              (a.systemRole === "accounts_receivable" || a.systemRole === "accounts_payable") &&
+              !amounts.get(a.id),
+          )
+          .map((a) => a.id)
+      : [],
+  );
   let earningsYear = 0;
   for (const r of thisYear) {
     const type = typeOf.get(r.accountId)!;
     if (type === "income" || type === "expense") earningsYear -= r.net;
   }
-  const lines = buildLines(all, ["asset", "liability", "equity"], amounts);
+  const lines = buildLines(
+    all.filter((a) => !hide.has(a.id)),
+    ["asset", "liability", "equity"],
+    amounts,
+  );
   const total = (type: AccountType) =>
     lines.filter((l) => l.type === type && l.depth === 0).reduce((n, l) => n + l.totalCents, 0);
   const assets = total("asset");
@@ -230,6 +274,7 @@ export async function budgetVsActual(
   db: DbOrTx,
   bookId: string,
   range: { from: string; to: string },
+  options: { basis?: ReportBasis } = {},
 ) {
   const months = monthsBetween(range.from, range.to);
   const all = await db.select().from(accounts).where(eq(accounts.bookId, bookId));
@@ -247,7 +292,7 @@ export async function budgetVsActual(
   const budgeted = new Map<string, number>();
   for (const b of budgetRows)
     budgeted.set(b.accountId, (budgeted.get(b.accountId) ?? 0) + b.amountCents);
-  const pl = await profitAndLoss(db, bookId, range);
+  const pl = await profitAndLoss(db, bookId, range, { basis: options.basis });
   const budgetLines = buildLines(all, ["income", "expense"], budgeted);
   const budgetById = new Map(budgetLines.map((l) => [l.id, l.totalCents]));
   const lines = pl.lines.map((l) => ({
@@ -414,6 +459,7 @@ export async function netWorthByMonth(
   db: DbOrTx,
   bookId: string,
   range: { from: string; to: string },
+  options: { basis?: ReportBasis } = {},
 ) {
   const months = monthsBetween(range.from, range.to);
   const result = await db.execute<{ month: string; assets: string; liabilities: string }>(sql`
@@ -431,12 +477,41 @@ export async function netWorthByMonth(
     group by months.month
     order by months.month
   `);
-  return result.rows.map((r) => ({
-    month: r.month,
-    assetsCents: Number(r.assets),
-    liabilitiesCents: Number(r.liabilities),
-    netWorthCents: Number(r.assets) - Number(r.liabilities),
-  }));
+  // Cash basis: take out what invoices and bills left in Receivable and Payable.
+  const adjust = new Map<string, { assets: number; liabilities: number }>();
+  if (options.basis === "cash") {
+    const last = months.at(-1)!;
+    const [y, m] = last.split("-").map(Number) as [number, number];
+    const monthEnd = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    const all = await db
+      .select({ id: accounts.id, type: accounts.type })
+      .from(accounts)
+      .where(eq(accounts.bookId, bookId));
+    const typeOf = new Map(all.map((a) => [a.id, a.type]));
+    const adj = await cashAdjustments(db, bookId, { to: monthEnd }, true);
+    for (const month of months) {
+      let assets = 0;
+      let liabilities = 0;
+      for (const a of adj) {
+        if (a.month > month) continue;
+        const type = typeOf.get(a.accountId);
+        if (type === "asset") assets += a.net;
+        if (type === "liability") liabilities -= a.net;
+      }
+      adjust.set(month, { assets, liabilities });
+    }
+  }
+  return result.rows.map((r) => {
+    const a = adjust.get(r.month) ?? { assets: 0, liabilities: 0 };
+    const assets = Number(r.assets) + a.assets;
+    const liabilities = Number(r.liabilities) + a.liabilities;
+    return {
+      month: r.month,
+      assetsCents: assets,
+      liabilitiesCents: liabilities,
+      netWorthCents: assets - liabilities,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

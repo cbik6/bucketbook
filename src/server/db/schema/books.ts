@@ -12,7 +12,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import { BOOK_ROLES, BOOK_TEMPLATES } from "../../../lib/account-types";
+import { BOOK_ROLES, BOOK_TEMPLATES, REPORT_BASES } from "../../../lib/account-types";
 import { users } from "./auth";
 import { inList } from "./sql-helpers";
 
@@ -39,6 +39,20 @@ export const books = pgTable(
     bankSyncEveryHours: integer("bank_sync_every_hours").notNull().default(24),
     /** The first sync of the day, in the server's time zone. */
     bankSyncHour: integer("bank_sync_hour").notNull().default(6),
+    /** Shows Invoices, Bills, Customers and Vendors. On for new business books. */
+    invoicesEnabled: boolean("invoices_enabled").notNull().default(false),
+    /** The basis reports open on: accrual (the ledger as posted) or cash. */
+    reportBasis: text("report_basis").notNull().default("accrual"),
+    /** Put before invoice numbers: INV- makes INV-1001. */
+    invoicePrefix: text("invoice_prefix").notNull().default("INV-"),
+    /** The number the next new invoice gets, unless you type your own. */
+    invoiceNextNumber: integer("invoice_next_number").notNull().default(1001),
+    /** The number the next bill gets when you don't type the vendor's. */
+    billNextNumber: integer("bill_next_number").notNull().default(1),
+    /** Payment terms for new invoices and bills, in days (0 is due on receipt). */
+    defaultTermsDays: integer("default_terms_days").notNull().default(30),
+    /** The sender block on printed invoices: address, email, phone. */
+    senderDetails: text("sender_details"),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -52,6 +66,11 @@ export const books = pgTable(
     check("books_name_not_blank", sql`length(trim(${t.name})) > 0`),
     check("books_bank_sync_every_hours_check", sql`${t.bankSyncEveryHours} in (0, 4, 6, 12, 24)`),
     check("books_bank_sync_hour_check", sql`${t.bankSyncHour} between 0 and 23`),
+    check("books_report_basis_check", inList(t.reportBasis, REPORT_BASES)),
+    check("books_invoice_next_number_positive", sql`${t.invoiceNextNumber} >= 1`),
+    check("books_bill_next_number_positive", sql`${t.billNextNumber} >= 1`),
+    check("books_default_terms_days_check", sql`${t.defaultTermsDays} between 0 and 365`),
+    check("books_invoice_prefix_length", sql`length(${t.invoicePrefix}) <= 20`),
   ],
 );
 
