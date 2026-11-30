@@ -12,7 +12,8 @@ import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { serverToday } from "@/server/ledger/page-data";
 import { netWorthByMonth } from "@/server/reports/service";
-import { CsvButton, csvHref, reportRange } from "../report-kit";
+import { bookUsesDocuments } from "@/server/documents/service";
+import { BasisSwitch, CsvButton, csvHref, one, reportBasis, reportRange } from "../report-kit";
 
 export const metadata: Metadata = { title: "Net worth" };
 
@@ -27,7 +28,13 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
     serverToday(),
     "all",
   );
-  const rows = await netWorthByMonth(getDb(), book.id, { from, to });
+  const basis = reportBasis(sp, book);
+  const [rows, documents] = await Promise.all([
+    netWorthByMonth(getDb(), book.id, { from, to }, { basis }),
+    bookUsesDocuments(getDb(), book),
+  ]);
+  const rangeQ: Record<string, string> =
+    range.preset === "custom" ? { from, to } : { range: range.preset };
   const base = `/books/${book.id}`;
   const latest = rows.at(-1);
   const first = rows[0];
@@ -36,10 +43,20 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
       <PageHeader
         title="Net worth"
         description={`${range.label}. Assets minus liabilities at the end of each month.`}
-        actions={<CsvButton href={csvHref(book.id, "net-worth", { from, to })} />}
+        actions={<CsvButton href={csvHref(book.id, "net-worth", { from, to, basis })} />}
       />
       <div className="flex flex-col gap-6 px-5 pb-16 pt-6 lg:px-10">
-        <RangePicker basePath={`${base}/reports/net-worth`} range={range} />
+        <RangePicker
+          basePath={`${base}/reports/net-worth`}
+          range={range}
+          keep={{ basis: one(sp.basis) ? basis : undefined }}
+        />
+        <BasisSwitch
+          basePath={`${base}/reports/net-worth`}
+          basis={basis}
+          keep={rangeQ}
+          show={documents}
+        />
         {latest ? (
           <div className="flex flex-wrap gap-8">
             <div>

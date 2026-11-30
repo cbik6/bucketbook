@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Money } from "@/components/money";
 import { ButtonLink } from "@/components/ui/button";
+import { type ReportBasis, isReportBasis } from "@/lib/account-types";
 import { type DateRange, type RangePreset, resolveRange } from "@/lib/dates";
 import type { ReportLine } from "@/server/reports/service";
 
@@ -23,6 +24,67 @@ export function reportRange(
   return { range, from: range.from ?? firstDay, to: range.to ?? today };
 }
 
+/** The basis asked for in the URL, or the book's default. */
+export function reportBasis(
+  sp: Record<string, string | string[] | undefined>,
+  book: { reportBasis: string },
+): ReportBasis {
+  const asked = one(sp.basis);
+  if (isReportBasis(asked)) return asked;
+  return isReportBasis(book.reportBasis) ? book.reportBasis : "accrual";
+}
+
+/**
+ * Cash or accrual, as two links that keep the rest of the report's settings.
+ * Only shown for books that use invoices and bills (or have some): elsewhere
+ * both bases show the same numbers.
+ */
+export function BasisSwitch({
+  basePath,
+  basis,
+  keep,
+  show,
+}: {
+  basePath: string;
+  basis: ReportBasis;
+  keep: Record<string, string | undefined>;
+  show: boolean;
+}) {
+  if (!show) return null;
+  const href = (b: ReportBasis) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries({ ...keep, basis: b })) if (v) q.set(k, v);
+    return `${basePath}?${q}`;
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <nav aria-label="Basis" className="flex items-center gap-1.5">
+        <span className="mr-1 text-[0.8125rem] text-ink-muted">Basis</span>
+        {(["accrual", "cash"] as const).map((b) => (
+          <Link
+            key={b}
+            href={href(b)}
+            aria-current={basis === b ? "true" : undefined}
+            className={`rounded-full px-3 py-1 text-[0.8125rem] font-medium transition-colors duration-150 ${
+              basis === b
+                ? "bg-signal text-on-signal"
+                : "border border-rule-strong text-ink-muted hover:border-field-border hover:text-ink"
+            }`}
+          >
+            {b === "cash" ? "Cash" : "Accrual"}
+          </Link>
+        ))}
+      </nav>
+      {basis === "cash" ? (
+        <p className="max-w-prose text-[0.8125rem] text-ink-muted">
+          Cash basis: invoices and bills count when they&apos;re paid, spread over their lines, and
+          Receivable and Payable are left out. Account registers show the ledger as posted.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function csvHref(
   bookId: string,
   report: string,
@@ -33,11 +95,11 @@ export function csvHref(
   return `/api/books/${bookId}/reports/${report}?${q}`;
 }
 
-export function CsvButton({ href }: { href: string }) {
+export function CsvButton({ href, label = "Export CSV" }: { href: string; label?: string }) {
   return (
     <ButtonLink href={href} variant="secondary" prefetch={false}>
       <Download size={15} aria-hidden />
-      Export CSV
+      {label}
     </ButtonLink>
   );
 }

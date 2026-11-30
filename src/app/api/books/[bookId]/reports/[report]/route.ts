@@ -1,5 +1,7 @@
 import { bookFirstDay } from "@/server/ledger/queries";
+import { isReportBasis } from "@/lib/account-types";
 import { isIsoDate, todayIso } from "@/lib/dates";
+import { AGING_BUCKETS } from "@/lib/documents";
 import { getCurrentUser } from "@/server/auth/session";
 import { requireBookAccess } from "@/server/books/service";
 import { getDb } from "@/server/db/client";
@@ -16,6 +18,7 @@ import {
   spendingByPayee,
   toCsv,
 } from "@/server/reports/service";
+import { agingReport } from "@/server/reports/receivables";
 
 const indent = (l: ReportLine) => `${"  ".repeat(l.depth)}${l.name}`;
 
@@ -43,12 +46,18 @@ export async function GET(
   const from = param("from", await bookFirstDay(getDb(), book.id, today));
   const to = param("to", today);
   const db = getDb();
+  const askedBasis = url.searchParams.get("basis");
+  const basis = isReportBasis(askedBasis)
+    ? askedBasis
+    : isReportBasis(book.reportBasis)
+      ? book.reportBasis
+      : "accrual";
   let rows: (string | number)[][];
 
   switch (report) {
     case "profit-loss": {
       const monthly = url.searchParams.get("monthly") === "1";
-      const pl = await profitAndLoss(db, book.id, { from, to }, { monthly });
+      const pl = await profitAndLoss(db, book.id, { from, to }, { monthly, basis });
       const head = ["Account", "Type", ...pl.months, "Total"];
       const line = (l: ReportLine) => [
         indent(l),
@@ -82,7 +91,7 @@ export async function GET(
     }
     case "balance-sheet": {
       const asOf = param("asOf", today);
-      const bs = await balanceSheet(db, book.id, asOf);
+      const bs = await balanceSheet(db, book.id, asOf, { basis });
       rows = [
         ["Account", "Type", `Balance ${asOf}`],
         ...bs.lines.map((l) => [indent(l), l.type, centsCsv(l.totalCents)]),
@@ -95,7 +104,7 @@ export async function GET(
       break;
     }
     case "budget-vs-actuals": {
-      const r = await budgetVsActual(db, book.id, { from, to });
+      const r = await budgetVsActual(db, book.id, { from, to }, { basis });
       rows = [
         ["Account", "Type", "Actual", "Budget"],
         ...r.lines.map((l) => [indent(l), l.type, centsCsv(l.totalCents), centsCsv(l.budgetCents)]),
@@ -143,7 +152,7 @@ export async function GET(
       break;
     }
     case "net-worth": {
-      const n = await netWorthByMonth(db, book.id, { from, to });
+      const n = await netWorthByMonth(db, book.id, { from, to }, { basis });
       rows = [
         ["Month", "Assets", "Liabilities", "Net worth"],
         ...n.map((m) => [
@@ -155,12 +164,55 @@ export async function GET(
       ];
       break;
     }
+    case "receivables-aging":
+    case "payables-aging": {
+      const asOf = param("asOf", today);
+      const kind = report === "receivables-aging" ? "invoice" : "bill";
+      const r = await agingReport(db, book.id, kind, asOf);
+      rows = [
+        [kind === "invoice" ? "Customer" : "Vendor", ...AGING_BUCKETS.map((b) => b.label), "Total"],
+        ...r.rows.map((row) => [
+          row.payeeName,
+          ...AGING_BUCKETS.map((b) => centsCsv(row.buckets[b.id])),
+          centsCsv(row.totalCents),
+        ]),
+        ["Total", ...AGING_BUCKETS.map((b) => centsCsv(r.totals[b.id])), centsCsv(r.totalCents)],
+      ];
+      break;
+    }
+    case "open-invoices":
+    case "unpaid-bills": {
+      const asOf = param("asOf", today);
+      const kind = report === "open-invoices" ? "invoice" : "bill";
+      const r = await agingReport(db, book.id, kind, asOf);
+      rows = [
+        [
+          "Number",
+          kind === "invoice" ? "Customer" : "Vendor",
+          "Date",
+          "Due",
+          "Days late",
+          "Total",
+          "Open",
+        ],
+        ...r.items.map((i) => [
+          i.number,
+          i.payeeName,
+          i.issueDate,
+          i.dueDate,
+          Math.max(0, i.daysLate),
+          centsCsv(i.totalCents),
+          centsCsv(i.openCents),
+        ]),
+      ];
+      break;
+    }
     default:
       return new Response("Not found.", { status: 404 });
   }
 
   const name =
-    `${book.name}-${report}-${report === "balance-sheet" ? param("asOf", today) : `${from}-to-${to}`}`
+    `${book.name}-${report}${["profit-loss", "balance-sheet", "budget-vs-actuals", "net-worth"].includes(report) ? `-${basis}` : ""}-${["balance-sheet", "receivables-aging", "payables-aging", "open-invoices", "unpaid-bills"].includes(report) ? param("asOf", today) : `${from}-to-${to}`}`
       .replace(/[^A-Za-z0-9._-]+/g, "-")
       .slice(0, 120);
   return new Response(toCsv(rows), {

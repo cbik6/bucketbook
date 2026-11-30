@@ -1,9 +1,21 @@
-import { BarChart3, Gauge, Landmark, LineChart, PiggyBank, Scale, Store } from "lucide-react";
+import {
+  BarChart3,
+  FileText,
+  Gauge,
+  Landmark,
+  LineChart,
+  PiggyBank,
+  Receipt,
+  Scale,
+  Store,
+} from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { PageFallback, PageHeader } from "@/components/app-shell";
+import { getDb } from "@/server/db/client";
+import { bookUsesDocuments } from "@/server/documents/service";
 import { loadBookForPage } from "@/server/guards";
 
 export const metadata: Metadata = { title: "Reports" };
@@ -53,10 +65,29 @@ const REPORTS = [
   },
 ];
 
+/** Shown for books that use invoices and bills. */
+const DOCUMENT_REPORTS = [
+  {
+    slug: "receivables",
+    title: "A/R aging and open invoices",
+    text: "What each customer owes, by how late it is.",
+    Icon: FileText,
+  },
+  {
+    slug: "payables",
+    title: "A/P aging and unpaid bills",
+    text: "What you owe each vendor, by how late it is.",
+    Icon: Receipt,
+  },
+];
+
 async function ReportsContent({ params }: PageProps<"/books/[bookId]/reports">) {
   await connection();
   const { bookId } = await params;
   const { book } = await loadBookForPage(bookId);
+  const reports = (await bookUsesDocuments(getDb(), book))
+    ? [...REPORTS.slice(0, 2), ...DOCUMENT_REPORTS, ...REPORTS.slice(2)]
+    : REPORTS;
   return (
     <>
       <PageHeader
@@ -66,7 +97,7 @@ async function ReportsContent({ params }: PageProps<"/books/[bookId]/reports">) 
       />
       <div className="box-content max-w-[60rem] px-5 pb-16 pt-6 lg:px-10">
         <ul className="grid gap-3 sm:grid-cols-2">
-          {REPORTS.map(({ slug, title, text, Icon }) => (
+          {reports.map(({ slug, title, text, Icon }) => (
             <li key={slug}>
               <Link
                 href={`/books/${book.id}/reports/${slug}`}

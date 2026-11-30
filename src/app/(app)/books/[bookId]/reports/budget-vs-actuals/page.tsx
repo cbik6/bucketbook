@@ -10,7 +10,17 @@ import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { serverToday } from "@/server/ledger/page-data";
 import { budgetVsActual } from "@/server/reports/service";
-import { CsvButton, LineRows, SectionHead, csvHref, reportRange } from "../report-kit";
+import { bookUsesDocuments } from "@/server/documents/service";
+import {
+  BasisSwitch,
+  CsvButton,
+  LineRows,
+  SectionHead,
+  csvHref,
+  one,
+  reportBasis,
+  reportRange,
+} from "../report-kit";
 
 export const metadata: Metadata = { title: "Budget vs. Actuals" };
 
@@ -28,7 +38,13 @@ async function Content({
     serverToday(),
     "this-month",
   );
-  const r = await budgetVsActual(getDb(), book.id, { from, to });
+  const basis = reportBasis(sp, book);
+  const [r, documents] = await Promise.all([
+    budgetVsActual(getDb(), book.id, { from, to }, { basis }),
+    bookUsesDocuments(getDb(), book),
+  ]);
+  const rangeQ: Record<string, string> =
+    range.preset === "custom" ? { from, to } : { range: range.preset };
   const base = `/books/${book.id}`;
   // Over budget means more spending, or less income, than planned.
   const diffCell = (type: string, actual: number, budget: number) => {
@@ -90,15 +106,25 @@ async function Content({
       <PageHeader
         title="Budget vs. Actuals"
         description={`${range.label}, ${r.months.length} ${r.months.length === 1 ? "month" : "months"} of budget.`}
-        actions={<CsvButton href={csvHref(book.id, "budget-vs-actuals", { from, to })} />}
+        actions={<CsvButton href={csvHref(book.id, "budget-vs-actuals", { from, to, basis })} />}
       />
       <div className="flex flex-col gap-5 px-5 pb-16 pt-6 lg:px-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <RangePicker basePath={`${base}/reports/budget-vs-actuals`} range={range} />
+          <RangePicker
+            basePath={`${base}/reports/budget-vs-actuals`}
+            range={range}
+            keep={{ basis: one(sp.basis) ? basis : undefined }}
+          />
           <Link href={`${base}/budget`} className="text-sm font-medium text-signal-ink underline">
             Edit the budget
           </Link>
         </div>
+        <BasisSwitch
+          basePath={`${base}/reports/budget-vs-actuals`}
+          basis={basis}
+          keep={rangeQ}
+          show={documents}
+        />
         <div className="overflow-x-auto">
           <table className="w-full min-w-[36rem] max-w-[56rem] text-sm">
             <thead>{head}</thead>

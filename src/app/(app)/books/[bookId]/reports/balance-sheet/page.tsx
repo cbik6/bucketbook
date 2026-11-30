@@ -10,7 +10,9 @@ import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { serverToday } from "@/server/ledger/page-data";
 import { balanceSheet } from "@/server/reports/service";
+import { bookUsesDocuments } from "@/server/documents/service";
 import {
+  BasisSwitch,
   CsvButton,
   EmptyToggle,
   LineRows,
@@ -18,6 +20,7 @@ import {
   TotalRow,
   csvHref,
   one,
+  reportBasis,
   withoutEmpty,
 } from "../report-kit";
 
@@ -33,21 +36,27 @@ async function Content({
   const { book } = await loadBookForPage(bookId);
   const requested = one(sp.asOf);
   const asOf = isIsoDate(requested) ? requested : serverToday();
-  const bs = await balanceSheet(getDb(), book.id, asOf);
+  const basis = reportBasis(sp, book);
+  const basisQ: Record<string, string> = one(sp.basis) ? { basis } : {};
+  const [bs, documents] = await Promise.all([
+    balanceSheet(getDb(), book.id, asOf, { basis }),
+    bookUsesDocuments(getDb(), book),
+  ]);
   const base = `/books/${book.id}`;
   const showEmpty = one(sp.empty) === "1";
   const lines = withoutEmpty(bs.lines, showEmpty);
   const hiddenCount = bs.lines.length - withoutEmpty(bs.lines, false).length;
   const emptyHref = `${base}/reports/balance-sheet?${new URLSearchParams({
     asOf,
+    ...basisQ,
     ...(showEmpty ? {} : { empty: "1" }),
   })}`;
   return (
     <>
       <PageHeader
         title="Balance Sheet"
-        description={`As of ${formatDay(asOf, "long")}.`}
-        actions={<CsvButton href={csvHref(book.id, "balance-sheet", { asOf })} />}
+        description={`As of ${formatDay(asOf, "long")}${documents ? `, ${basis} basis` : ""}.`}
+        actions={<CsvButton href={csvHref(book.id, "balance-sheet", { asOf, basis })} />}
       />
       <div className="flex flex-col gap-5 px-5 pb-16 pt-6 lg:px-10">
         <form className="flex flex-wrap items-end gap-2" action={`${base}/reports/balance-sheet`}>
@@ -60,8 +69,15 @@ async function Content({
               className={`${inputClass} tabular`}
             />
           </label>
+          {basisQ.basis ? <input type="hidden" name="basis" value={basisQ.basis} /> : null}
           <Button type="submit">Show</Button>
         </form>
+        <BasisSwitch
+          basePath={`${base}/reports/balance-sheet`}
+          basis={basis}
+          keep={{ asOf, empty: showEmpty ? "1" : undefined }}
+          show={documents}
+        />
         <div>
           <EmptyToggle href={emptyHref} hidden={hiddenCount} showing={showEmpty} />
         </div>

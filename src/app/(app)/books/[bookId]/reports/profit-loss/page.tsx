@@ -10,7 +10,9 @@ import { getDb } from "@/server/db/client";
 import { loadBookForPage } from "@/server/guards";
 import { serverToday } from "@/server/ledger/page-data";
 import { profitAndLoss } from "@/server/reports/service";
+import { bookUsesDocuments } from "@/server/documents/service";
 import {
+  BasisSwitch,
   CsvButton,
   EmptyToggle,
   LineRows,
@@ -18,6 +20,7 @@ import {
   TotalRow,
   csvHref,
   one,
+  reportBasis,
   reportRange,
   withoutEmpty,
 } from "../report-kit";
@@ -36,21 +39,32 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
     "ytd",
   );
   const monthly = one(sp.monthly) === "1";
-  const pl = await profitAndLoss(getDb(), book.id, { from, to }, { monthly });
+  const basis = reportBasis(sp, book);
+  const [pl, documents] = await Promise.all([
+    profitAndLoss(getDb(), book.id, { from, to }, { monthly, basis }),
+    bookUsesDocuments(getDb(), book),
+  ]);
   const base = `/books/${book.id}`;
   const cols = monthly ? pl.months : undefined;
   const span = 2 + (cols?.length ?? 0);
   const showEmpty = one(sp.empty) === "1";
-  const keep = { monthly: monthly ? "1" : undefined, empty: showEmpty ? "1" : undefined };
+  const keep = {
+    monthly: monthly ? "1" : undefined,
+    empty: showEmpty ? "1" : undefined,
+    basis: one(sp.basis) ? basis : undefined,
+  };
   const rangeQ: Record<string, string> =
     range.preset === "custom" ? { from, to } : { range: range.preset };
+  const basisQ: Record<string, string> = one(sp.basis) ? { basis } : {};
   const toggle = new URLSearchParams({
     ...rangeQ,
+    ...basisQ,
     ...(monthly ? {} : { monthly: "1" }),
     ...(showEmpty ? { empty: "1" } : {}),
   });
   const emptyHref = `${base}/reports/profit-loss?${new URLSearchParams({
     ...rangeQ,
+    ...basisQ,
     ...(monthly ? { monthly: "1" } : {}),
     ...(showEmpty ? {} : { empty: "1" }),
   })}`;
@@ -60,10 +74,15 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
     <>
       <PageHeader
         title="Profit and Loss"
-        description={`${range.label}. Income and expenses by account.`}
+        description={`${range.label}. Income and expenses by account${documents ? `, ${basis} basis` : ""}.`}
         actions={
           <CsvButton
-            href={csvHref(book.id, "profit-loss", { from, to, monthly: monthly ? "1" : undefined })}
+            href={csvHref(book.id, "profit-loss", {
+              from,
+              to,
+              monthly: monthly ? "1" : undefined,
+              basis,
+            })}
           />
         }
       />
@@ -78,6 +97,12 @@ async function Content({ params, searchParams }: PageProps<"/books/[bookId]/repo
             {monthly ? "Totals only" : "Show monthly columns"}
           </Link>
         </div>
+        <BasisSwitch
+          basePath={`${base}/reports/profit-loss`}
+          basis={basis}
+          keep={{ ...rangeQ, monthly: keep.monthly, empty: keep.empty }}
+          show={documents}
+        />
         <div>
           <EmptyToggle href={emptyHref} hidden={hiddenCount} showing={showEmpty} />
         </div>
