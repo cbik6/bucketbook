@@ -5,6 +5,7 @@ import {
   Ban,
   ChevronDown,
   Copy,
+  FileText,
   Link2,
   Plus,
   Search,
@@ -41,6 +42,7 @@ import {
   excludeManyAction,
   keepBothAction,
   linkAction,
+  paymentAction,
   restoreAction,
   transferAction,
   undoApproveAction,
@@ -63,7 +65,7 @@ export type LoanHint = {
 type Split = { key: number; accountId: string; amount: string; memo: string };
 
 type Draft = {
-  /** An account id, or "transfer:<id>", "link:<entryId>", "split", or "". */
+  /** An account id, or "transfer:<id>", "link:<entryId>", "pay:<docId>+<docId>", "split", or "". */
   choice: string;
   payee: string;
   memo: string;
@@ -83,16 +85,31 @@ const newSplit = (accountId = "", amount = ""): Split => ({
   memo: "",
 });
 
+/** The draft choice for recording a bank transaction as a payment of these documents. */
+const payChoice = (m: QueueItem["paymentMatches"][number]) =>
+  `pay:${m.documents.map((d) => d.id).join("+")}`;
+
+/** "INV-1042 and INV-1043" */
+const docNumbers = (m: QueueItem["paymentMatches"][number]) => {
+  const n = m.documents.map((d) => d.number);
+  return n.length > 1 ? `${n.slice(0, -1).join(", ")} and ${n.at(-1)}` : n[0]!;
+};
+
 function defaultDraft(item: QueueItem): Draft {
   const link = item.linkCandidates[0];
+  // An open invoice or bill is offered first when the bank text names its customer or
+  // vendor, or when it is the only one for this amount.
+  const pay = item.paymentMatches.find((m) => m.payeeMatched || item.paymentMatches.length === 1);
   const choice = link
     ? `link:${link.entryId}`
-    : item.transfer && (item.suggestedTransfer || !item.suggestedAccountId)
-      ? `transfer:${item.transfer.id}`
-      : (item.suggestedAccountId ??
-        item.payeeMatch?.defaultAccountId ??
-        item.guess?.categoryId ??
-        (item.transfer ? `transfer:${item.transfer.id}` : ""));
+    : pay
+      ? payChoice(pay)
+      : item.transfer && (item.suggestedTransfer || !item.suggestedAccountId)
+        ? `transfer:${item.transfer.id}`
+        : (item.suggestedAccountId ??
+          item.payeeMatch?.defaultAccountId ??
+          item.guess?.categoryId ??
+          (item.transfer ? `transfer:${item.transfer.id}` : ""));
   return {
     choice,
     payee: payeeTitle(item),
@@ -325,6 +342,8 @@ export function ReviewQueue({
         });
       } else if (d.choice.startsWith("link:")) {
         r = await linkAction(bookId, item.id, d.choice.slice(5));
+      } else if (d.choice.startsWith("pay:")) {
+        r = await paymentAction(bookId, item.id, d.choice.slice(4).split("+"), d.bucketId);
       } else if (!d.choice) {
         r = { ok: false, error: "Pick a category first." };
       } else {
@@ -357,6 +376,12 @@ export function ReviewQueue({
           decisions.push({ id: item.id, kind: "transfer", partnerId: d.choice.slice(9) });
         } else if (d.choice.startsWith("link:")) {
           decisions.push({ id: item.id, kind: "link", entryId: d.choice.slice(5) });
+        } else if (d.choice.startsWith("pay:")) {
+          decisions.push({
+            id: item.id,
+            kind: "payment",
+            documentIds: d.choice.slice(4).split("+"),
+          });
         } else if (d.choice && d.choice !== "split") {
           decisions.push({ id: item.id, kind: "account", accountId: d.choice, payee: d.payee });
         } else unready += 1;
@@ -729,7 +754,11 @@ function Row({ refCallback, ...p }: RowProps) {
   };
 
   const spent = item.amountCents < 0;
-  const isMatch = draft.choice.startsWith("transfer:") || draft.choice.startsWith("link:");
+  const isMatch =
+    draft.choice.startsWith("transfer:") ||
+    draft.choice.startsWith("link:") ||
+    draft.choice.startsWith("pay:");
+  const isPayment = draft.choice.startsWith("pay:");
 
   return (
     <li
@@ -852,6 +881,10 @@ function Row({ refCallback, ...p }: RowProps) {
             exclude={item.accountId}
             order={spent ? "out" : "in"}
             matches={[
+              ...item.paymentMatches.map((m) => ({
+                value: payChoice(m),
+                label: `Payment of ${docNumbers(m)} (${m.payeeName})`,
+              })),
               ...item.linkCandidates.map((c) => ({
                 value: `link:${c.entryId}`,
                 label: `Already recorded: ${formatEntryNumber(c.entryNumber)}, ${formatDay(c.entryDate)}`,
@@ -904,9 +937,9 @@ function Row({ refCallback, ...p }: RowProps) {
               onClick={p.onApprove}
               pending={p.busy}
               pendingLabel="Saving"
-              aria-label={`${isMatch ? "Match" : "Add"} ${title}`}
+              aria-label={`${isPayment ? "Record" : isMatch ? "Match" : "Add"} ${title}`}
             >
-              {isMatch ? "Match" : "Add"}
+              {isPayment ? "Record" : isMatch ? "Match" : "Add"}
             </Button>
           ) : null}
         </div>
@@ -1033,13 +1066,19 @@ function Badges({ item }: { item: QueueItem }) {
           Already recorded?
         </span>
       ) : null}
+      {item.paymentMatches.length ? (
+        <span className="inline-flex items-center gap-1 rounded bg-sunken px-1.5 py-px text-xs text-ink-muted">
+          <FileText size={11} aria-hidden />
+          {item.amountCents > 0 ? "Pays an invoice?" : "Pays a bill?"}
+        </span>
+      ) : null}
     </>
   );
 }
 
 const plainAmount = (cents: number) => formatCents(Math.abs(cents), { showSymbol: false });
 
-type Mode = "categorize" | "match" | "transfer";
+type Mode = "categorize" | "match" | "transfer" | "payment";
 
 function Details(
   p: RowData & {
@@ -1057,17 +1096,28 @@ function Details(
   const plainAccount = choice && !choice.includes(":") && choice !== "split";
   const mode: Mode = choice.startsWith("link:")
     ? "match"
-    : choice.startsWith("transfer:")
-      ? "transfer"
-      : "categorize";
+    : choice.startsWith("pay:")
+      ? "payment"
+      : choice.startsWith("transfer:")
+        ? "transfer"
+        : "categorize";
   const modes: { id: Mode; label: string }[] = [
     { id: "categorize", label: "Categorize" },
+    ...(item.paymentMatches.length
+      ? [
+          {
+            id: "payment" as const,
+            label: item.amountCents > 0 ? "Payment of an invoice" : "Payment of a bill",
+          },
+        ]
+      : []),
     ...(item.linkCandidates.length ? [{ id: "match" as const, label: "Find match" }] : []),
     ...(item.transfer ? [{ id: "transfer" as const, label: "Record as transfer" }] : []),
   ];
   const setMode = (m: Mode) => {
     if (m === mode) return;
     if (m === "match") p.setDraft({ choice: `link:${item.linkCandidates[0]!.entryId}` });
+    else if (m === "payment") p.setDraft({ choice: payChoice(item.paymentMatches[0]!) });
     else if (m === "transfer") p.setDraft({ choice: `transfer:${item.transfer!.id}` });
     else p.setDraft({ choice: item.suggestedAccountId ?? "" });
   };
@@ -1177,6 +1227,47 @@ function Details(
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {mode === "payment" ? (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-sm text-ink">
+            {item.amountCents > 0
+              ? `Recording ${formatCents(item.amountCents)} as money received on an invoice clears what the customer owes. It isn't counted as income again: the invoice already was.`
+              : `Recording ${formatCents(-item.amountCents)} as a payment of a bill clears what you owe the vendor. It isn't counted as an expense again: the bill already was.`}
+          </legend>
+          {item.paymentMatches.map((m) => (
+            <label
+              key={payChoice(m)}
+              className="flex items-center gap-3 rounded-lg border border-rule px-3 py-2 text-sm has-[:checked]:border-signal has-[:checked]:bg-signal-soft/50"
+            >
+              <input
+                type="radio"
+                name={`${p.base}-pay`}
+                className="size-4 accent-[var(--signal)]"
+                checked={choice === payChoice(m)}
+                onChange={() => p.setDraft({ choice: payChoice(m) })}
+              />
+              <span className="min-w-0 flex-1 text-ink">
+                {docNumbers(m)}
+                <span className="text-ink-muted">
+                  {" "}
+                  · {m.payeeName}
+                  {m.payeeMatched ? ", named in the bank text" : ""}
+                </span>
+              </span>
+              {m.documents.map((d) => (
+                <Link
+                  key={d.id}
+                  href={`/books/${p.bookId}/${item.amountCents > 0 ? "invoices" : "bills"}/${d.id}`}
+                  className="shrink-0 text-[0.8125rem] text-signal-ink underline underline-offset-2"
+                >
+                  Open {d.number}
+                </Link>
+              ))}
+            </label>
+          ))}
+        </fieldset>
       ) : null}
 
       {mode === "match" ? (
@@ -1332,7 +1423,7 @@ function Details(
               pending={p.busy}
               pendingLabel="Saving"
             >
-              {isMatch ? "Match" : "Add"}
+              {mode === "payment" ? "Record payment" : isMatch ? "Match" : "Add"}
             </Button>
           </div>
         </div>

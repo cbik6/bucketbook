@@ -10,6 +10,7 @@ import {
   renameBook,
   setBankSync,
   setBookArchived,
+  setInvoiceSettings,
 } from "@/server/books/service";
 import { describeSync } from "@/lib/bank-sync";
 import { getDb } from "@/server/db/client";
@@ -69,6 +70,20 @@ export async function setBankSyncAction(
     return {
       success: `Bank accounts sync ${describeSync(book.bankSyncEveryHours, book.bankSyncHour)}.`,
     };
+  } catch (err) {
+    return actionError(err);
+  }
+}
+
+export async function setInvoiceSettingsAction(
+  bookId: string,
+  payload: unknown,
+): Promise<ActionState> {
+  try {
+    const user = await requireUser();
+    await setInvoiceSettings(getDb(), { userId: user.id }, bookId, payload);
+    refresh();
+    return { success: "Saved." };
   } catch (err) {
     return actionError(err);
   }

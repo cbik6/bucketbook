@@ -250,6 +250,16 @@ table {
   }
 }
 
+/* Printing (invoices): black on white whatever the theme, without on-screen controls. */
+@media print {
+  body {
+    background: #fff;
+  }
+  .print-hidden {
+    display: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

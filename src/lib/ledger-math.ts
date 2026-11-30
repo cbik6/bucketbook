@@ -135,6 +135,12 @@ export function entryLabel(kind: string, entryNumber: number): string {
       return "Bucket move";
     case "valuation":
       return "Value update";
+    case "invoice":
+      return "Invoice";
+    case "bill":
+      return "Bill";
+    case "payment":
+      return "Payment";
     default:
       return formatEntryNumber(entryNumber);
   }

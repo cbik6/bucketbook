@@ -15,7 +15,9 @@ import { reconciledStatements } from "@/server/reconcile/service";
 import { getDb } from "@/server/db/client";
 import { NotFoundError } from "@/server/errors";
 import { loadBookForPage } from "@/server/guards";
-import { getEntryDetail } from "@/server/ledger/service";
+import { documentsForEntry } from "@/server/documents/service";
+import { DOCUMENT_ENTRY_KINDS, getEntryDetail } from "@/server/ledger/service";
+import type { EntryKind } from "@/server/db/schema";
 import { Attachments } from "../../attachments";
 import { reverseEntryAction } from "../actions";
 import { KindBadge } from "../kind-badge";
@@ -39,11 +41,14 @@ async function EntryContent({
     throw e;
   });
   const { entry, lines, versions, reversedBy, reverses, shownVersion, versionHeader } = detail;
-  const [bank, files, statements] = await Promise.all([
+  const [bank, files, statements, docs] = await Promise.all([
     entryBankContext(getDb(), user.id, book.id, entry),
     listAttachments(getDb(), book.id, { entryId: entry.id }),
     reconciledStatements(getDb(), entry.id),
+    documentsForEntry(getDb(), book.id, entry.id),
   ]);
+  // Entries of invoices, bills and payments change from the document's page.
+  const fromDocument = DOCUMENT_ENTRY_KINDS.includes(entry.kind as EntryKind);
   const reconciledText = statements[0]
     ? `Reconciled on the ${statements[0].accountName} statement ending ${formatDay(statements[0].statementDate)}.`
     : undefined;
@@ -66,7 +71,7 @@ async function EntryContent({
   for (const p of bank.partners) {
     reverseNotes.push(`The other side, in ${p.bookName}, is not reversed. Reverse it there too.`);
   }
-  const reversible = canEdit && entry.kind !== "reversal" && !reversedBy && !isOld;
+  const reversible = canEdit && entry.kind !== "reversal" && !reversedBy && !isOld && !fromDocument;
   const debits = lines.reduce((n, l) => n + l.debitCents, 0);
   const credits = lines.reduce((n, l) => n + l.creditCents, 0);
   const saved = sp.saved === "1";
@@ -139,6 +144,28 @@ async function EntryContent({
               {formatEntryNumber(reverses.entryNumber)}
             </Link>
             .
+          </p>
+        ) : null}
+
+        {docs.length ? (
+          <p className="rounded-xl border border-rule bg-sunken px-4 py-3 text-sm">
+            {entry.kind === "payment"
+              ? "This entry records a payment on "
+              : entry.kind === "reversal"
+                ? "This entry voids "
+                : "This entry posts "}
+            {docs.map((d, i) => (
+              <span key={d.id}>
+                {i > 0 ? ", " : ""}
+                <Link
+                  href={`${base}/${d.kind === "invoice" ? "invoices" : "bills"}/${d.id}`}
+                  className="font-medium text-signal-ink underline"
+                >
+                  {d.kind === "invoice" ? "invoice" : "bill"} {d.number}
+                </Link>
+              </span>
+            ))}
+            .{fromDocument ? " Edit or void it there." : ""}
           </p>
         ) : null}
 

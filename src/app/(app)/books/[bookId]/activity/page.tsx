@@ -52,7 +52,11 @@ async function ActivityContent({ params, searchParams }: PageProps<"/books/[book
                       ? `${base}/payees`
                       : d.link?.kind === "review"
                         ? `${base}/review`
-                        : undefined;
+                        : d.link?.kind === "invoice"
+                          ? `${base}/invoices/${d.link.id}`
+                          : d.link?.kind === "bill"
+                            ? `${base}/bills/${d.link.id}`
+                            : undefined;
             return (
               <li
                 key={r.id}

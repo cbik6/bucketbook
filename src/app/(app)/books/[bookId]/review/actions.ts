@@ -12,6 +12,7 @@ import {
   excludeItem,
   keepBoth,
   linkToEntry,
+  recordPaymentFromReview,
   restoreItem,
   undoApproval,
 } from "@/server/bank/review-service";
@@ -86,6 +87,21 @@ export async function linkAction(bookId: string, itemId: string, entryId: string
   return run(bookId, async (actor) => {
     await linkToEntry(getDb(), actor, bookId, itemId, entryId);
     return { entryId, message: "Matched to the existing entry." };
+  });
+}
+
+export async function paymentAction(
+  bookId: string,
+  itemId: string,
+  documentIds: string[],
+  bucketId?: string,
+) {
+  return run(bookId, async (actor) => {
+    const r = await recordPaymentFromReview(getDb(), actor, bookId, itemId, {
+      documentIds,
+      bucketId: bucketId || undefined,
+    });
+    return { entryId: r.entry.id, message: `Recorded as payment of ${r.numbers.join(", ")}.` };
   });
 }
 

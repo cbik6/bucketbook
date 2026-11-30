@@ -13,6 +13,7 @@ import {
   ArchiveBookControl,
   BankSyncForm,
   DeleteBookControl,
+  InvoiceSettingsForm,
   RenameBookForm,
 } from "./settings-forms";
 
@@ -65,6 +66,29 @@ async function SettingsContent({ params }: PageProps<"/books/[bookId]/settings">
               </a>
             </dd>
           </dl>
+        </section>
+
+        <section className="py-8" aria-labelledby="invoices-heading">
+          <h2 id="invoices-heading" className="mb-1 scroll-mt-20 text-base font-semibold">
+            Invoices, bills and reports
+          </h2>
+          <p className="mb-4 max-w-prose text-sm text-ink-muted">
+            Invoices and bills post when you issue or enter them (accrual). Reports can still show
+            them on a cash basis, counting each one as it&apos;s paid. In a book without invoices or
+            bills, both bases show the same numbers.
+          </p>
+          <InvoiceSettingsForm
+            bookId={book.id}
+            canEdit={book.role !== "viewer"}
+            initial={{
+              invoicesEnabled: book.invoicesEnabled,
+              reportBasis: book.reportBasis,
+              invoicePrefix: book.invoicePrefix,
+              invoiceNextNumber: book.invoiceNextNumber,
+              defaultTermsDays: book.defaultTermsDays,
+              senderDetails: book.senderDetails ?? "",
+            }}
+          />
         </section>
 
         <section className="py-8" aria-labelledby="bank-sync-heading">

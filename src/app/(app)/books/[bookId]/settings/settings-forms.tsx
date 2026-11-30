@@ -7,12 +7,152 @@ import { Field, FormError, SelectInput, TextInput } from "@/components/ui/field"
 import { HoldButton } from "@/components/ui/hold-button";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { SYNC_FREQUENCY_OPTIONS, describeSync, hourLabel } from "@/lib/bank-sync";
+import { TERMS_CHOICES, documentNumber, termsLabel } from "@/lib/documents";
+import { inputClass } from "@/components/ui/field";
 import {
   deleteBookAction,
   renameBookAction,
   setBankSyncAction,
   setBookArchivedAction,
+  setInvoiceSettingsAction,
 } from "../../actions";
+
+/** Invoices and bills: the menu toggle, report basis, numbering, terms and sender block. */
+export function InvoiceSettingsForm({
+  bookId,
+  initial,
+  canEdit,
+}: {
+  bookId: string;
+  initial: {
+    invoicesEnabled: boolean;
+    reportBasis: string;
+    invoicePrefix: string;
+    invoiceNextNumber: number;
+    defaultTermsDays: number;
+    senderDetails: string;
+  };
+  canEdit: boolean;
+}) {
+  const uid = useId();
+  const [v, setV] = useState({ ...initial, invoiceNextNumber: String(initial.invoiceNextNumber) });
+  const [error, setError] = useState<{ message?: string; field?: string }>({});
+  const [pending, startTransition] = useTransition();
+  const set = (patch: Partial<typeof v>) => setV((x) => ({ ...x, ...patch }));
+  const save = () =>
+    startTransition(async () => {
+      const r = await setInvoiceSettingsAction(bookId, v);
+      if (r.error) setError({ message: r.error, field: r.field });
+      else {
+        setError({});
+        toast.success(r.success ?? "Saved.");
+      }
+    });
+  const err = (f: string) => (error.field === f ? error.message : undefined);
+  return (
+    <fieldset disabled={!canEdit} className="flex max-w-xl flex-col gap-5">
+      <FormError message={error.field ? undefined : error.message} />
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-0.5 size-4 accent-[var(--signal)]"
+          checked={v.invoicesEnabled}
+          onChange={(e) => set({ invoicesEnabled: e.target.checked })}
+        />
+        <span>
+          Use invoices and bills in this book
+          <span className="block text-ink-muted">
+            Adds Invoices, Bills, Customers and Vendors to the menu. Turning it off only hides them;
+            nothing is removed.
+          </span>
+        </span>
+      </label>
+      <Field
+        label="Reports open on"
+        htmlFor={`${uid}-basis`}
+        hint={
+          v.reportBasis === "cash"
+            ? "Cash: income and expenses from invoices and bills count when they're paid."
+            : "Accrual: income counts when you issue an invoice, expenses when you enter a bill."
+        }
+      >
+        <SelectInput
+          id={`${uid}-basis`}
+          value={v.reportBasis}
+          onChange={(e) => set({ reportBasis: e.target.value })}
+          className="max-w-xs"
+        >
+          <option value="accrual">Accrual basis</option>
+          <option value="cash">Cash basis</option>
+        </SelectInput>
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field label="Invoice prefix" htmlFor={`${uid}-prefix`} error={err("invoicePrefix")}>
+          <TextInput
+            id={`${uid}-prefix`}
+            value={v.invoicePrefix}
+            maxLength={20}
+            onChange={(e) => set({ invoicePrefix: e.target.value })}
+            invalid={Boolean(err("invoicePrefix"))}
+          />
+        </Field>
+        <Field
+          label="Next number"
+          htmlFor={`${uid}-next`}
+          error={err("invoiceNextNumber")}
+          hint={`Next invoice: ${documentNumber(v.invoicePrefix, Number(v.invoiceNextNumber) || 1)}`}
+        >
+          <TextInput
+            id={`${uid}-next`}
+            value={v.invoiceNextNumber}
+            inputMode="numeric"
+            onChange={(e) => set({ invoiceNextNumber: e.target.value })}
+            className="tabular"
+            invalid={Boolean(err("invoiceNextNumber"))}
+          />
+        </Field>
+        <Field label="Default terms" htmlFor={`${uid}-terms`}>
+          <SelectInput
+            id={`${uid}-terms`}
+            value={v.defaultTermsDays}
+            onChange={(e) => set({ defaultTermsDays: Number(e.target.value) })}
+          >
+            {[...new Set([...TERMS_CHOICES, v.defaultTermsDays])]
+              .sort((a, b) => a - b)
+              .map((d) => (
+                <option key={d} value={d}>
+                  {termsLabel(d)}
+                </option>
+              ))}
+          </SelectInput>
+        </Field>
+      </div>
+      <Field
+        label="Sender details on invoices"
+        htmlFor={`${uid}-sender`}
+        optional
+        error={err("senderDetails")}
+        hint="Printed under the book's name: address, email, phone."
+      >
+        <textarea
+          id={`${uid}-sender`}
+          value={v.senderDetails}
+          maxLength={500}
+          rows={4}
+          onChange={(e) => set({ senderDetails: e.target.value })}
+          className={`${inputClass} h-auto py-2`}
+        />
+      </Field>
+      {canEdit ? (
+        <div>
+          <Button variant="secondary" onClick={save} pending={pending} pendingLabel="Saving">
+            Save
+          </Button>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
 
 export function RenameBookForm({ bookId, name }: { bookId: string; name: string }) {
   const [state, formAction] = useActionState(renameBookAction.bind(null, bookId), {});

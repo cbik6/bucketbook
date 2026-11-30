@@ -1229,6 +1229,18 @@ export async function openDocuments(
   }));
 }
 
+/** Whether reports should offer cash and accrual: the book uses invoices and bills, or has some. */
+export async function bookUsesDocuments(
+  db: DbOrTx,
+  book: { id: string; invoicesEnabled: boolean },
+): Promise<boolean> {
+  if (book.invoicesEnabled) return true;
+  const result = await db.execute<{ hit: boolean }>(
+    sql`select exists (select 1 from documents where book_id = ${book.id}) as hit`,
+  );
+  return Boolean(result.rows[0]?.hit);
+}
+
 /** The document an entry posted (or the documents a payment entry pays), for the entry page. */
 export async function documentsForEntry(db: DbOrTx, bookId: string, entryId: string) {
   if (!z.uuid().safeParse(entryId).success) return [];

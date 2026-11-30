@@ -2,7 +2,12 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { BOOK_TEMPLATES, type BookRole, type BookTemplate } from "@/lib/account-types";
+import {
+  BOOK_TEMPLATES,
+  type BookRole,
+  type BookTemplate,
+  REPORT_BASES,
+} from "@/lib/account-types";
 import { isSyncEveryHours } from "@/lib/bank-sync";
 import { insertTemplateAccounts } from "../accounts/service";
 import { CHART_TEMPLATES } from "../accounts/templates";
@@ -236,6 +241,63 @@ export async function setBankSync(
         after: { bankSyncEveryHours: everyHours, bankSyncHour: hour },
       });
     }
+    return after!;
+  });
+}
+
+const invoiceSettingsSchema = z.object({
+  invoicesEnabled: z.boolean(),
+  reportBasis: z.enum(REPORT_BASES, { message: "Pick cash or accrual." }),
+  invoicePrefix: z
+    .string()
+    .max(20, "Keep the prefix under 20 characters.")
+    .regex(/^[A-Za-z0-9 ._#/-]*$/, "Use letters, numbers, spaces and . _ - # / in the prefix."),
+  invoiceNextNumber: z.coerce
+    .number({ message: "Enter the next invoice number." })
+    .int("Enter a whole number.")
+    .min(1, "Start at 1 or more.")
+    .max(999_999_999, "That number is too large."),
+  defaultTermsDays: z.coerce.number().int().min(0, "Pick the terms.").max(365, "Pick the terms."),
+  senderDetails: z
+    .string()
+    .trim()
+    .max(500, "Keep the sender details under 500 characters.")
+    .transform((v) => v || null),
+});
+
+export type InvoiceSettingsInput = z.input<typeof invoiceSettingsSchema>;
+
+/**
+ * Invoices and bills for a book: whether they show in the menu, the basis
+ * reports open on, invoice numbering, default terms and the sender block
+ * printed on invoices. Editors can change these, like other bookkeeping choices.
+ */
+export async function setInvoiceSettings(
+  db: Database,
+  actor: { userId: string },
+  bookId: string,
+  raw: unknown,
+): Promise<BookRow> {
+  const input = parse(invoiceSettingsSchema, raw);
+  return db.transaction(async (tx) => {
+    const before = await requireBookAccess(tx, actor.userId, bookId, "editor");
+    const [after] = await tx.update(books).set(input).where(eq(books.id, bookId)).returning();
+    await recordAudit(tx, {
+      bookId,
+      userId: actor.userId,
+      entityType: "book",
+      entityId: bookId,
+      action: "update",
+      before: {
+        invoicesEnabled: before.invoicesEnabled,
+        reportBasis: before.reportBasis,
+        invoicePrefix: before.invoicePrefix,
+        invoiceNextNumber: before.invoiceNextNumber,
+        defaultTermsDays: before.defaultTermsDays,
+        senderDetails: before.senderDetails,
+      },
+      after: input,
+    });
     return after!;
   });
 }

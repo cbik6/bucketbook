@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Gauge,
   CheckCheck,
+  Contact,
+  FileText,
   HandCoins,
   Link2,
   History,
@@ -14,8 +16,10 @@ import {
   ListTree,
   NotebookPen,
   PiggyBank,
+  Receipt,
   Settings2,
   Store,
+  Truck,
   Users,
   Wand2,
 } from "lucide-react";
@@ -31,6 +35,7 @@ export function NavLinks({
   reviewCount = 0,
   canEdit = true,
   admin = false,
+  invoices = false,
 }: {
   bookId: string;
   layout: "rail" | "bar";
@@ -39,6 +44,8 @@ export function NavLinks({
   canEdit?: boolean;
   /** Admins also get People in the phone bar. */
   admin?: boolean;
+  /** The book uses invoices and bills (Book settings). */
+  invoices?: boolean;
 }) {
   const pathname = usePathname();
   type NavLink = { href: string; label: string; Icon: typeof Inbox; count?: number };
@@ -46,6 +53,12 @@ export function NavLinks({
   // Everyday pages first, bookkeeping next, and setup folded away until needed.
   const everyday: NavLink[] = [
     { href: `${b}/review`, label: "For review", Icon: Inbox, count: reviewCount },
+    ...(invoices
+      ? [
+          { href: `${b}/invoices`, label: "Invoices", Icon: FileText },
+          { href: `${b}/bills`, label: "Bills", Icon: Receipt },
+        ]
+      : []),
     { href: `${b}/accounts`, label: "Chart of accounts", Icon: ListTree },
     { href: `${b}/buckets`, label: "Buckets", Icon: PiggyBank },
     { href: `${b}/budget`, label: "Budget", Icon: Gauge },
@@ -60,6 +73,12 @@ export function NavLinks({
   const setup: NavLink[] = [
     ...(canEdit ? [{ href: `${b}/connections`, label: "Bank connections", Icon: Link2 }] : []),
     { href: `${b}/rules`, label: "Rules", Icon: Wand2 },
+    ...(invoices
+      ? [
+          { href: `${b}/customers`, label: "Customers", Icon: Contact },
+          { href: `${b}/vendors`, label: "Vendors", Icon: Truck },
+        ]
+      : []),
     { href: `${b}/payees`, label: "Payees", Icon: Store },
     { href: `${b}/loans`, label: "Loans", Icon: HandCoins },
     { href: `${b}/opening-balances`, label: "Opening balances", Icon: Landmark },

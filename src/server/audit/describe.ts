@@ -12,7 +12,10 @@ export type AuditRowLike = {
 export type AuditDescription = {
   summary: string;
   details: string[];
-  link?: { kind: "account" | "entry" | "rules" | "review" | "payees"; id: string };
+  link?: {
+    kind: "account" | "entry" | "rules" | "review" | "payees" | "invoice" | "bill";
+    id: string;
+  };
 };
 
 type Obj = Record<string, unknown>;
@@ -263,6 +266,69 @@ export function describeAudit(
         return { summary: `Changed payee ${now}`, details, link };
       }
     }
+  }
+
+  if (row.entityType === "invoice" || row.entityType === "bill") {
+    const kind: "invoice" | "bill" = row.entityType === "invoice" ? "invoice" : "bill";
+    const link = { kind, id: row.entityId };
+    const number = str(after.number ?? before.number);
+    const what = `${kind} ${number}`;
+    switch (row.action) {
+      case "create":
+        return {
+          summary: `Saved ${what}${after.payee ? ` for ${str(after.payee)}` : ""}`,
+          details:
+            typeof after.totalCents === "number" ? [`Total ${formatCents(after.totalCents)}`] : [],
+          link,
+        };
+      case "approve":
+        return {
+          summary: `${kind === "invoice" ? "Issued" : "Entered"} ${what}`,
+          details: [`Total ${formatCents(Number(after.totalCents ?? 0))}`],
+          link: after.entryId ? { kind: "entry" as const, id: String(after.entryId) } : link,
+        };
+      case "reverse":
+        return { summary: `Voided ${kind}`, details: [`On ${str(after.voidDate)}`], link };
+      case "delete":
+        return { summary: `Deleted draft ${kind} ${str(before.number)}`, details: [] };
+      default: {
+        const details: string[] = [];
+        if (before.totalCents !== after.totalCents) {
+          details.push(
+            `Total: ${formatCents(Number(before.totalCents ?? 0))} to ${formatCents(Number(after.totalCents ?? 0))}`,
+          );
+        }
+        if (before.number !== after.number)
+          details.push(`Number: ${str(before.number)} to ${number}`);
+        return { summary: `Changed ${what}`, details, link };
+      }
+    }
+  }
+
+  if (row.entityType === "payment") {
+    if (row.action === "reverse") {
+      return {
+        summary: "Voided a payment",
+        details: [
+          `On ${str(after.voidDate)}`,
+          ...(Number(after.returnedToReview) > 0
+            ? ["Its bank transaction is back in For review"]
+            : []),
+        ],
+        link: after.reversalEntryId
+          ? { kind: "entry" as const, id: String(after.reversalEntryId) }
+          : undefined,
+      };
+    }
+    const apps = Array.isArray(after.applications) ? (after.applications as Obj[]) : [];
+    return {
+      summary: `Recorded a payment ${after.kind === "made" ? "to" : "from"} ${str(after.payee)}`,
+      details: [
+        formatCents(Number(after.amountCents ?? 0)),
+        ...apps.map((a) => `${str(a.number)}: ${formatCents(Number(a.amountCents ?? 0))}`),
+      ],
+      link: after.entryId ? { kind: "entry" as const, id: String(after.entryId) } : undefined,
+    };
   }
 
   if (row.entityType === "opening_balance") {
