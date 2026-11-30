@@ -13,6 +13,7 @@ import {
   setBankSyncAction,
   setBookArchivedAction,
 } from "../../actions";
+import { setClassTrackingAction } from "../classes/actions";
 
 export function RenameBookForm({ bookId, name }: { bookId: string; name: string }) {
   const [state, formAction] = useActionState(renameBookAction.bind(null, bookId), {});
@@ -125,6 +126,82 @@ export function BankSyncForm({
           onClick={save}
         >
           Save sync schedule
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Class tracking on or off, and whether to point out lines without a class. Owners change it. */
+export function ClassTrackingForm({
+  bookId,
+  enabled,
+  warnUnclassified,
+  canEdit,
+}: {
+  bookId: string;
+  enabled: boolean;
+  warnUnclassified: boolean;
+  canEdit: boolean;
+}) {
+  const uid = useId();
+  const [on, setOn] = useState(enabled);
+  const [warn, setWarn] = useState(warnUnclassified);
+  const [pending, startTransition] = useTransition();
+  const changed = on !== enabled || (on && warn !== warnUnclassified);
+
+  if (!canEdit) {
+    return (
+      <p className="text-sm">
+        {enabled ? "Class tracking is on." : "Class tracking is off."}{" "}
+        <span className="text-ink-muted">Only the book owner can change this.</span>
+      </p>
+    );
+  }
+
+  const save = () =>
+    startTransition(async () => {
+      const r = await setClassTrackingAction(bookId, on, on && warn);
+      if (!r.ok) toast.error(r.error);
+      else toast.success(r.message ?? "Saved.");
+    });
+
+  return (
+    <div className="flex max-w-md flex-col gap-3">
+      <label htmlFor={`${uid}-on`} className="flex items-start gap-2 text-sm">
+        <input
+          id={`${uid}-on`}
+          type="checkbox"
+          className="mt-0.5 size-4 accent-[var(--signal)]"
+          checked={on}
+          onChange={(e) => setOn(e.target.checked)}
+        />
+        <span>Track classes on this book&apos;s lines</span>
+      </label>
+      {on ? (
+        <label htmlFor={`${uid}-warn`} className="ml-6 flex items-start gap-2 text-sm">
+          <input
+            id={`${uid}-warn`}
+            type="checkbox"
+            className="mt-0.5 size-4 accent-[var(--signal)]"
+            checked={warn}
+            onChange={(e) => setWarn(e.target.checked)}
+          />
+          <span>
+            Point out income and expense lines without a class
+            <span className="block text-ink-muted">A reminder only; you can still post them.</span>
+          </span>
+        </label>
+      ) : null}
+      <div>
+        <Button
+          variant="secondary"
+          disabled={!changed}
+          pending={pending}
+          pendingLabel="Saving"
+          onClick={save}
+        >
+          Save class tracking
         </Button>
       </div>
     </div>

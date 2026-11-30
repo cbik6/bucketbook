@@ -1,5 +1,9 @@
-import { bookFirstDay } from "@/server/ledger/queries";
+import { bookFirstDay, linesInRange } from "@/server/ledger/queries";
+import { classLabels } from "@/lib/classes";
 import { isIsoDate, todayIso } from "@/lib/dates";
+import { entryLabel } from "@/lib/ledger-math";
+import { listAccounts } from "@/server/accounts/service";
+import { reportClassFilter } from "@/server/classes/service";
 import { getCurrentUser } from "@/server/auth/session";
 import { requireBookAccess } from "@/server/books/service";
 import { getDb } from "@/server/db/client";
@@ -43,13 +47,35 @@ export async function GET(
   const from = param("from", await bookFirstDay(getDb(), book.id, today));
   const to = param("to", today);
   const db = getDb();
+  // The class filter, when the book tracks classes; it's named in the file's first rows.
+  const classes = await reportClassFilter(db, book, url.searchParams.get("class") ?? undefined);
+  const classNote: (string | number)[][] = classes?.filter
+    ? [["Class", classes.filter.label], []]
+    : [];
   let rows: (string | number)[][];
 
   switch (report) {
     case "profit-loss": {
-      const monthly = url.searchParams.get("monthly") === "1";
-      const pl = await profitAndLoss(db, book.id, { from, to }, { monthly });
-      const head = ["Account", "Type", ...pl.months, "Total"];
+      const byClass = Boolean(classes) && url.searchParams.get("byclass") === "1";
+      const monthly = !byClass && url.searchParams.get("monthly") === "1";
+      const pl = await profitAndLoss(
+        db,
+        book.id,
+        { from, to },
+        {
+          monthly,
+          classScope: classes?.scope,
+          byClass:
+            byClass && classes?.filter?.kind !== "none"
+              ? {
+                  filterId: classes?.filter?.kind === "class" ? classes.filter.id : null,
+                  classes: classes!.rows,
+                }
+              : undefined,
+        },
+      );
+      const labelOf = new Map(pl.classColumns.map((c) => [c.key, c.label]));
+      const head = ["Account", "Type", ...pl.months.map((k) => labelOf.get(k) ?? k), "Total"];
       const line = (l: ReportLine) => [
         indent(l),
         l.type,
@@ -57,6 +83,7 @@ export async function GET(
         centsCsv(l.totalCents),
       ];
       rows = [
+        ...classNote,
         head,
         ...pl.lines.map(line),
         [
@@ -122,8 +149,9 @@ export async function GET(
       break;
     }
     case "spending": {
-      const s = await spendingByMonth(db, book.id, { from, to });
+      const s = await spendingByMonth(db, book.id, { from, to }, { classScope: classes?.scope });
       rows = [
+        ...classNote,
         ["Category", ...s.months, "Total"],
         ...s.series.map((x) => [x.name, ...x.values.map(centsCsv), centsCsv(x.totalCents)]),
       ];
@@ -151,6 +179,29 @@ export async function GET(
           centsCsv(m.assetsCents),
           centsCsv(m.liabilitiesCents),
           centsCsv(m.netWorthCents),
+        ]),
+      ];
+      break;
+    }
+    case "general-ledger": {
+      const [accountRows, lines] = await Promise.all([
+        listAccounts(db, book.id),
+        linesInRange(db, book.id, { from, to, classScope: classes?.scope }),
+      ]);
+      const accountName = new Map(accountRows.map((a) => [a.id, a.name]));
+      const classNames = classLabels(classes?.rows ?? []);
+      rows = [
+        ...classNote,
+        ["Date", "Entry", "Account", "Payee", "Memo", "Class", "Debit", "Credit"],
+        ...lines.map((l) => [
+          l.entryDate,
+          entryLabel(l.entryKind, l.entryNumber),
+          accountName.get(l.accountId) ?? "",
+          l.entryPayee ?? "",
+          l.lineMemo || l.entryMemo || "",
+          l.classId ? (classNames.get(l.classId) ?? "") : "",
+          l.debitCents ? centsCsv(l.debitCents) : "",
+          l.creditCents ? centsCsv(l.creditCents) : "",
         ]),
       ];
       break;

@@ -8,11 +8,14 @@ import { Field, FormError, TextInput, inputClass } from "@/components/ui/field";
 import { buttonClass, IconButton, PendingLabel } from "@/components/ui/button";
 import { FillLine } from "@/components/ui/fill-line";
 import { AccountPicker } from "@/components/account-picker";
+import { ClassPicker } from "@/components/class-picker";
 import type { AccountOptionGroup } from "@/lib/account-options";
+import { wantsClass } from "@/lib/classes";
 import { todayIso } from "@/lib/dates";
 import { type DraftLine, isBlankLine, parseDraftLines } from "@/lib/ledger-math";
 import { formatCents } from "@/lib/money";
 import type { ActionState } from "@/server/action-state";
+import type { ClassSetup } from "@/server/ledger/page-data";
 
 type Line = DraftLine & { key: number };
 
@@ -29,10 +32,24 @@ type Props = {
   mode: "new" | "edit";
   /** Set when the entry is in a finished reconciliation: asks for a confirming tick. */
   reconciledNote?: string;
+  /** The book's classes, when it tracks them: each line gets a Class picker. */
+  classes?: ClassSetup | null;
 };
 
+// Tailwind needs whole class names, so both layouts are spelled out.
+const COLS = "sm:grid-cols-[minmax(0,1.5fr)_8.5rem_8.5rem_minmax(0,1fr)_2.25rem]";
+const COLS_WITH_CLASS =
+  "sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_8.5rem_8.5rem_minmax(0,1fr)_2.25rem]";
+
 let nextKey = 1;
-const blank = (): Line => ({ key: nextKey++, accountId: "", debit: "", credit: "", memo: "" });
+const blank = (): Line => ({
+  key: nextKey++,
+  accountId: "",
+  debit: "",
+  credit: "",
+  memo: "",
+  classId: "",
+});
 const plain = (cents: number) => formatCents(cents, { showSymbol: false });
 
 /** Keeps exactly one empty line at the end, so there's always somewhere to type. */
@@ -51,7 +68,9 @@ export function EntryForm({
   cancelHref,
   mode,
   reconciledNote,
+  classes,
 }: Props) {
+  const cols = classes ? COLS_WITH_CLASS : COLS;
   const [confirmReconciled, setConfirmReconciled] = useState(false);
   const [state, formAction, pending] = useActionState(action, {});
   // Unique per form: a hidden, previously visited page can still be in the DOM.
@@ -88,6 +107,16 @@ export function EntryForm({
   const difference = totals.debitTotal - totals.creditTotal;
   const filled = lines.filter((l) => !isBlankLine(l)).length;
   const balanced = difference === 0 && totals.debitTotal > 0 && filled >= 2;
+  const typeOf = useMemo(
+    () => new Map(groups.flatMap((g) => g.options.map((o) => [o.id, o.type] as const))),
+    [groups],
+  );
+  const needsClass = (l: Line) =>
+    Boolean(classes?.warnUnclassified) &&
+    !isBlankLine(l) &&
+    !l.classId &&
+    wantsClass(typeOf.get(l.accountId));
+  const unclassified = lines.filter(needsClass).length;
 
   const update = (key: number, patch: Partial<DraftLine>) =>
     setLines((ls) =>
@@ -141,11 +170,13 @@ export function EntryForm({
     payee,
     memo,
     confirmReconciled,
-    lines: lines.map(({ accountId, debit, credit, memo: m }) => ({
+    // A line's class is kept even when the book has stopped tracking classes.
+    lines: lines.map(({ accountId, debit, credit, memo: m, classId }) => ({
       accountId,
       debit,
       credit,
       memo: m,
+      classId: classId ?? "",
     })),
   });
 
@@ -224,9 +255,10 @@ export function EntryForm({
         <legend className="mb-2 text-[0.8125rem] font-medium text-ink">Lines</legend>
         <div
           aria-hidden
-          className="hidden grid-cols-[minmax(0,1.5fr)_8.5rem_8.5rem_minmax(0,1fr)_2.25rem] gap-2 border-b border-rule pb-2 text-xs font-medium text-ink-muted sm:grid"
+          className={`hidden gap-2 border-b border-rule pb-2 text-xs font-medium text-ink-muted sm:grid ${cols}`}
         >
           <span>Account</span>
+          {classes ? <span>Class</span> : null}
           <span className="pr-3 text-right">Debit</span>
           <span className="pr-3 text-right">Credit</span>
           <span className="pl-3">Line memo</span>
@@ -245,7 +277,7 @@ export function EntryForm({
             return (
               <li
                 key={l.key}
-                className="grid grid-cols-2 gap-2 border-b border-rule py-3 sm:grid-cols-[minmax(0,1.5fr)_8.5rem_8.5rem_minmax(0,1fr)_2.25rem] sm:items-center sm:py-2"
+                className={`grid grid-cols-2 gap-2 border-b border-rule py-3 sm:items-center sm:py-2 ${cols}`}
               >
                 <div className="col-span-2 flex items-center gap-2 sm:col-span-1">
                   <span className="tabular w-5 shrink-0 text-xs text-ink-faint sm:hidden">
@@ -267,6 +299,18 @@ export function EntryForm({
                     <X size={16} aria-hidden />
                   </IconButton>
                 </div>
+                {classes ? (
+                  <div className="col-span-2 sm:col-span-1">
+                    <ClassPicker
+                      id={`${uid}-line-${l.key}-class`}
+                      label={`Line ${i + 1} class`}
+                      value={l.classId ?? ""}
+                      onChange={(v) => update(l.key, { classId: v })}
+                      options={classes.options}
+                      warn={needsClass(l)}
+                    />
+                  </div>
+                ) : null}
                 <AmountInput
                   id={`${uid}-line-${l.key}-debit`}
                   label={`Line ${i + 1} debit`}
@@ -307,7 +351,7 @@ export function EntryForm({
           })}
         </ol>
 
-        <div className="mt-3 flex flex-col gap-3 sm:grid sm:grid-cols-[minmax(0,1.5fr)_8.5rem_8.5rem_minmax(0,1fr)_2.25rem] sm:items-start sm:gap-2">
+        <div className={`mt-3 flex flex-col gap-3 sm:grid sm:items-start sm:gap-2 ${cols}`}>
           <button
             type="button"
             onClick={addLine}
@@ -316,6 +360,7 @@ export function EntryForm({
             <Plus size={15} aria-hidden />
             Add line
           </button>
+          {classes ? <span aria-hidden className="hidden sm:block" /> : null}
           <div className="flex justify-between text-sm sm:contents">
             <span className="text-ink-muted sm:hidden">Debits</span>
             <span className="tabular text-right font-semibold sm:pr-3">
@@ -352,6 +397,14 @@ export function EntryForm({
                 <span className="text-ink-muted">Enter at least two lines.</span>
               )}
             </div>
+            {unclassified > 0 ? (
+              <p className="text-ink-muted">
+                {unclassified === 1
+                  ? "1 income or expense line has no class."
+                  : `${unclassified} income or expense lines have no class.`}{" "}
+                You can still post it.
+              </p>
+            ) : null}
           </div>
         </div>
       </fieldset>

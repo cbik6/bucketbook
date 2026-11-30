@@ -6,7 +6,7 @@ import { PageFallback, PageHeader } from "@/components/app-shell";
 import { getDb } from "@/server/db/client";
 import { payeeChoices } from "@/server/payees/service";
 import { loadBookForPage } from "@/server/guards";
-import { entryFormAccounts, serverToday } from "@/server/ledger/page-data";
+import { entryFormAccounts, lineClassSetup, serverToday } from "@/server/ledger/page-data";
 import { saveEntryAction } from "../actions";
 import { EntryForm } from "../entry-form";
 
@@ -44,6 +44,7 @@ async function NewEntryContent({ params, searchParams }: PageProps<"/books/[book
           payees={(await payeeChoices(getDb(), book.id)).map((p) => p.name)}
           defaultDate={today}
           cancelHref={`/books/${book.id}/journal`}
+          classes={await lineClassSetup(book)}
         />
       </div>
     </>

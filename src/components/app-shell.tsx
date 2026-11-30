@@ -55,7 +55,9 @@ export function AppShell({
 }) {
   const switcherBooks = toSwitcher(books);
   // Viewers can't change a book, so they get no setup pages that edit it.
-  const canEdit = books.find((b) => b.id === currentBookId)?.role !== "viewer";
+  const current = books.find((b) => b.id === currentBookId);
+  const canEdit = current?.role !== "viewer";
+  const classes = Boolean(current?.classTracking);
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr] lg:bg-[linear-gradient(to_right,var(--rail)_16rem,transparent_16rem)]">
       <a
@@ -77,6 +79,7 @@ export function AppShell({
             layout="rail"
             reviewCount={reviewCount}
             canEdit={canEdit}
+            classes={classes}
           />
         ) : null}
         <div className="mt-auto border-t border-rail-rule pt-3">
@@ -106,6 +109,7 @@ export function AppShell({
               layout="bar"
               reviewCount={reviewCount}
               canEdit={canEdit}
+              classes={classes}
               admin={user.isAdmin}
             />
           ) : user.isAdmin ? (

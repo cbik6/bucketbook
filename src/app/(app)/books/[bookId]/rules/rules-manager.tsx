@@ -4,10 +4,12 @@ import { ArrowDown, ArrowUp, Pencil, Plus } from "lucide-react";
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { AccountPicker } from "@/components/account-picker";
+import { ClassPicker } from "@/components/class-picker";
 import { Button } from "@/components/ui/button";
 import { Field, FormError, SelectInput, TextInput } from "@/components/ui/field";
 import { HoldButton } from "@/components/ui/hold-button";
 import type { AccountOptionGroup } from "@/lib/account-options";
+import type { ClassOption } from "@/lib/classes";
 import { formatCents, parseCents } from "@/lib/money";
 import {
   DIRECTIONS,
@@ -41,6 +43,7 @@ export function RulesManager({
   groups,
   bankAccounts,
   buckets,
+  classes,
   canEdit,
 }: {
   bookId: string;
@@ -48,6 +51,8 @@ export function RulesManager({
   groups: AccountOptionGroup[];
   bankAccounts: BankAccount[];
   buckets: { id: string; label: string }[];
+  /** The book's classes, when it tracks them. */
+  classes?: ClassOption[];
   canEdit: boolean;
 }) {
   const [editing, setEditing] = useState<string | "new" | null>(null);
@@ -67,6 +72,10 @@ export function RulesManager({
     }
     if (r.actions.payee) parts.push(`payee "${r.actions.payee}"`);
     if (r.actions.memo) parts.push(`memo "${r.actions.memo}"`);
+    if (r.actions.classId) {
+      const c = classes?.find((x) => x.id === r.actions.classId);
+      parts.push(c ? `class ${c.label}` : "a class (class tracking is off)");
+    }
     return parts.join(", ");
   };
 
@@ -92,6 +101,7 @@ export function RulesManager({
           groups={groups}
           bankAccounts={bankAccounts}
           buckets={buckets}
+          classes={classes}
           onDone={() => setEditing(null)}
         />
       ) : null}
@@ -119,6 +129,7 @@ export function RulesManager({
                     groups={groups}
                     bankAccounts={bankAccounts}
                     buckets={buckets}
+                    classes={classes}
                     onDone={() => setEditing(null)}
                   />
                 </li>
@@ -200,6 +211,7 @@ export function RuleEditor({
   groups,
   bankAccounts,
   buckets,
+  classes,
   onDone,
 }: {
   bookId: string;
@@ -209,6 +221,8 @@ export function RuleEditor({
   groups: AccountOptionGroup[];
   bankAccounts: BankAccount[];
   buckets: { id: string; label: string }[];
+  /** The book's classes, when it tracks them: the rule can set one. */
+  classes?: ClassOption[];
   onDone: () => void;
 }) {
   const uid = useId();
@@ -229,6 +243,7 @@ export function RuleEditor({
   const [payee, setPayee] = useState(a?.payee ?? "");
   const [memo, setMemo] = useState(a?.memo ?? "");
   const [transfer, setTransfer] = useState(a?.transfer ?? false);
+  const [classId, setClassId] = useState(a?.classId ?? "");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
 
   const amount = (text: string, label: string) => {
@@ -263,6 +278,8 @@ export function RuleEditor({
         payee: payee.trim() || null,
         memo: memo.trim() || null,
         transfer,
+        // Kept as it is when class tracking is off and the picker isn't shown.
+        classId: classId || null,
       },
     };
     start(async () => {
@@ -418,6 +435,16 @@ export function RuleEditor({
                   </option>
                 ))}
               </SelectInput>
+            </Field>
+          ) : null}
+          {classes ? (
+            <Field label="Class" htmlFor={`${uid}-class`} optional>
+              <ClassPicker
+                id={`${uid}-class`}
+                value={classId}
+                onChange={setClassId}
+                options={classes}
+              />
             </Field>
           ) : null}
           <Field label="Rename payee to" htmlFor={`${uid}-payee`} optional>

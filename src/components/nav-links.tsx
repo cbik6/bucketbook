@@ -16,6 +16,7 @@ import {
   PiggyBank,
   Settings2,
   Store,
+  Tags,
   Users,
   Wand2,
 } from "lucide-react";
@@ -31,6 +32,7 @@ export function NavLinks({
   reviewCount = 0,
   canEdit = true,
   admin = false,
+  classes = false,
 }: {
   bookId: string;
   layout: "rail" | "bar";
@@ -39,6 +41,8 @@ export function NavLinks({
   canEdit?: boolean;
   /** Admins also get People in the phone bar. */
   admin?: boolean;
+  /** The book tracks classes: Setup gets the Classes page. */
+  classes?: boolean;
 }) {
   const pathname = usePathname();
   type NavLink = { href: string; label: string; Icon: typeof Inbox; count?: number };
@@ -61,6 +65,7 @@ export function NavLinks({
     ...(canEdit ? [{ href: `${b}/connections`, label: "Bank connections", Icon: Link2 }] : []),
     { href: `${b}/rules`, label: "Rules", Icon: Wand2 },
     { href: `${b}/payees`, label: "Payees", Icon: Store },
+    ...(classes ? [{ href: `${b}/classes`, label: "Classes", Icon: Tags }] : []),
     { href: `${b}/loans`, label: "Loans", Icon: HandCoins },
     { href: `${b}/opening-balances`, label: "Opening balances", Icon: Landmark },
     { href: `${b}/settings`, label: "Book settings", Icon: Settings2 },

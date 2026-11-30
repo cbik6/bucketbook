@@ -19,17 +19,20 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useMemo, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { AccountPicker } from "@/components/account-picker";
+import { ClassPicker } from "@/components/class-picker";
 import { PayeeInput } from "@/components/payee-input";
 import { Money } from "@/components/money";
 import { Button, IconButton } from "@/components/ui/button";
 import { SelectInput, TextInput } from "@/components/ui/field";
 import type { AccountOptionGroup } from "@/lib/account-options";
+import { type ClassOption, wantsClass } from "@/lib/classes";
 import { formatDay } from "@/lib/dates";
 import { formatEntryNumber } from "@/lib/ledger-math";
 import { splitPayment } from "@/lib/loans";
 import { formatCents, parseCents } from "@/lib/money";
 import { suggestRuleText } from "@/lib/rules";
 import type { Decision, QueueItem } from "@/server/bank/review-service";
+import type { ClassSetup } from "@/server/ledger/page-data";
 import type { PayeeRef } from "@/server/payees/service";
 import { type AttachmentInfo, Attachments } from "../attachments";
 import { RuleEditor } from "../rules/rules-manager";
@@ -51,6 +54,8 @@ export type { AttachmentInfo };
 type RuleOptions = {
   bankAccounts: { id: string; name: string }[];
   buckets: { id: string; label: string }[];
+  /** The book's classes, when it tracks them. */
+  classes?: ClassOption[];
 };
 
 export type LoanHint = {
@@ -60,7 +65,7 @@ export type LoanHint = {
   owedCents: number;
 };
 
-type Split = { key: number; accountId: string; amount: string; memo: string };
+type Split = { key: number; accountId: string; amount: string; memo: string; classId: string };
 
 type Draft = {
   /** An account id, or "transfer:<id>", "link:<entryId>", "split", or "". */
@@ -73,14 +78,17 @@ type Draft = {
   partnerCounterpart: string;
   /** For an account with buckets: which bucket the money comes from or goes to. */
   bucketId: string;
+  /** The category line's class, when the book tracks classes. */
+  classId: string;
 };
 
 let splitKey = 1;
-const newSplit = (accountId = "", amount = ""): Split => ({
+const newSplit = (accountId = "", amount = "", classId = ""): Split => ({
   key: splitKey++,
   accountId,
   amount,
   memo: "",
+  classId,
 });
 
 function defaultDraft(item: QueueItem): Draft {
@@ -100,6 +108,7 @@ function defaultDraft(item: QueueItem): Draft {
     saveRule: false,
     splits: [],
     bucketId: item.suggestedBucketId ?? "",
+    classId: item.suggestedClassId ?? "",
     counterpart: item.transfer?.counterpartAccountId ?? "",
     partnerCounterpart: item.transfer?.partnerCounterpartAccountId ?? "",
   };
@@ -165,8 +174,11 @@ export function ReviewQueue({
   payees,
   canEdit,
   showAccount,
+  classes = null,
 }: {
   bookId: string;
+  /** The book's classes, when it tracks them: category and split lines get a class. */
+  classes?: ClassSetup | null;
   /** The book's payees, for the payee field. */
   payees: PayeeRef[];
   /** False when one account is showing, so rows skip its name. */
@@ -311,7 +323,12 @@ export function ReviewQueue({
       let r: ReviewResult;
       if (d.choice === "split") {
         r = await approveAction(bookId, item.id, {
-          splits: d.splits.map(({ accountId, amount, memo }) => ({ accountId, amount, memo })),
+          splits: d.splits.map(({ accountId, amount, memo, classId }) => ({
+            accountId,
+            amount,
+            memo,
+            classId,
+          })),
           payee: d.payee,
           memo: d.memo,
           bucketId: d.bucketId || undefined,
@@ -334,6 +351,7 @@ export function ReviewQueue({
           memo: d.memo,
           saveRule: d.saveRule,
           bucketId: d.bucketId || undefined,
+          classId: d.classId,
         });
       }
       finish(item, r, "approve");
@@ -358,7 +376,13 @@ export function ReviewQueue({
         } else if (d.choice.startsWith("link:")) {
           decisions.push({ id: item.id, kind: "link", entryId: d.choice.slice(5) });
         } else if (d.choice && d.choice !== "split") {
-          decisions.push({ id: item.id, kind: "account", accountId: d.choice, payee: d.payee });
+          decisions.push({
+            id: item.id,
+            kind: "account",
+            accountId: d.choice,
+            payee: d.payee,
+            classId: d.classId,
+          });
         } else unready += 1;
       }
       if (decisions.length === 0) {
@@ -574,6 +598,7 @@ export function ReviewQueue({
             draft={draftFor(item)}
             setDraft={(p) => setDraft(item, p)}
             groups={groups}
+            classes={classes}
             partnerGroups={item.transfer ? partnerGroups[item.transfer.bookId] : undefined}
             files={attachments[item.id] ?? []}
             buckets={buckets[item.accountId]}
@@ -652,6 +677,7 @@ type RowProps = {
   draft: Draft;
   setDraft: (patch: Partial<Draft>) => void;
   groups: AccountOptionGroup[];
+  classes: ClassSetup | null;
   partnerGroups?: AccountOptionGroup[];
   files: AttachmentInfo[];
   buckets?: { id: string; name: string; isUnassigned: boolean }[];
@@ -703,7 +729,7 @@ function Row({ refCallback, ...p }: RowProps) {
         choice: "split",
         splits: draft.splits.length
           ? draft.splits
-          : [newSplit(start, plainAmount(item.amountCents)), newSplit()],
+          : [newSplit(start, plainAmount(item.amountCents), draft.classId), newSplit()],
       });
       if (!p.expanded) p.onToggleExpand();
     } else {
@@ -730,6 +756,10 @@ function Row({ refCallback, ...p }: RowProps) {
 
   const spent = item.amountCents < 0;
   const isMatch = draft.choice.startsWith("transfer:") || draft.choice.startsWith("link:");
+  // A class goes on the category line: only when one account takes the whole amount.
+  const classChoice = Boolean(p.classes) && Boolean(draft.choice) && !isMatch && !isSplit;
+  const accountType = (id: string) =>
+    p.groups.find((g) => g.options.some((o) => o.id === id))?.type;
 
   return (
     <li
@@ -877,6 +907,23 @@ function Row({ refCallback, ...p }: RowProps) {
               isSplit ? `Split into ${draft.splits.length} lines` : "Split across accounts"
             }
           />
+          {classChoice && p.classes ? (
+            <ClassPicker
+              size="row"
+              id={`${base}-class`}
+              label={`Class for ${title}`}
+              value={draft.classId}
+              onChange={(v) => p.setDraft({ classId: v })}
+              options={p.classes.options}
+              suggested={item.suggestedClassId}
+              disabled={!p.canEdit}
+              warn={
+                p.classes.warnUnclassified &&
+                !draft.classId &&
+                wantsClass(accountType(draft.choice))
+              }
+            />
+          ) : null}
         </div>
         <div className="tabular hidden text-right text-sm font-medium text-ink lg:col-start-5 lg:row-start-1 lg:block">
           {spent ? formatCents(-item.amountCents) : null}
@@ -1271,6 +1318,7 @@ function Details(
           groups={p.groups}
           bankAccounts={p.ruleOptions.bankAccounts}
           buckets={p.ruleOptions.buckets}
+          classes={p.ruleOptions.classes}
           prefill={{
             name: draft.payee || p.title,
             conditions: {
@@ -1290,6 +1338,7 @@ function Details(
                   ? draft.payee
                   : null,
               transfer: choice.startsWith("transfer:"),
+              classId: plainAccount && draft.classId ? draft.classId : null,
             },
           }}
           onDone={p.onRuleDone}
@@ -1365,7 +1414,11 @@ function SplitEditor(p: RowData) {
         {draft.splits.map((s, i) => (
           <li
             key={s.key}
-            className="grid grid-cols-[minmax(0,1fr)_7.5rem_2rem] gap-2 sm:grid-cols-[minmax(0,1.4fr)_7.5rem_minmax(0,1fr)_2rem]"
+            className={`grid grid-cols-[minmax(0,1fr)_7.5rem_2rem] gap-2 ${
+              p.classes
+                ? "sm:grid-cols-[minmax(0,1.4fr)_7.5rem_minmax(0,1fr)_minmax(0,1fr)_2rem]"
+                : "sm:grid-cols-[minmax(0,1.4fr)_7.5rem_minmax(0,1fr)_2rem]"
+            }`}
           >
             <AccountPicker
               label={`Split line ${i + 1} account`}
@@ -1387,12 +1440,30 @@ function SplitEditor(p: RowData) {
               className="tabular text-right"
               autoComplete="off"
             />
+            {p.classes ? (
+              <div className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto">
+                <ClassPicker
+                  label={`Split line ${i + 1} class`}
+                  value={s.classId}
+                  onChange={(v) => update(s.key, { classId: v })}
+                  options={p.classes.options}
+                  warn={
+                    p.classes.warnUnclassified &&
+                    Boolean(s.accountId) &&
+                    !s.classId &&
+                    wantsClass(
+                      p.groups.find((g) => g.options.some((o) => o.id === s.accountId))?.type,
+                    )
+                  }
+                />
+              </div>
+            ) : null}
             <TextInput
               aria-label={`Split line ${i + 1} memo`}
               value={s.memo}
               placeholder="Memo"
               onChange={(e) => update(s.key, { memo: e.target.value })}
-              className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto"
+              className={`col-span-2 sm:col-span-1 sm:row-start-auto ${p.classes ? "row-start-3" : "row-start-2"}`}
               autoComplete="off"
             />
             <button
@@ -1426,7 +1497,13 @@ function SplitEditor(p: RowData) {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => p.setDraft({ choice: draft.splits[0]?.accountId ?? "", splits: [] })}
+            onClick={() =>
+              p.setDraft({
+                choice: draft.splits[0]?.accountId ?? "",
+                classId: draft.splits[0]?.classId ?? "",
+                splits: [],
+              })
+            }
           >
             <Undo2 size={14} aria-hidden />
             Undo split

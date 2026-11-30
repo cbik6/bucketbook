@@ -16,6 +16,7 @@ import { getDb } from "@/server/db/client";
 import { NotFoundError } from "@/server/errors";
 import { loadBookForPage } from "@/server/guards";
 import { getEntryDetail } from "@/server/ledger/service";
+import { classLabelMap } from "@/server/classes/service";
 import { Attachments } from "../../attachments";
 import { reverseEntryAction } from "../actions";
 import { KindBadge } from "../kind-badge";
@@ -39,11 +40,14 @@ async function EntryContent({
     throw e;
   });
   const { entry, lines, versions, reversedBy, reverses, shownVersion, versionHeader } = detail;
-  const [bank, files, statements] = await Promise.all([
+  const [bank, files, statements, classNames] = await Promise.all([
     entryBankContext(getDb(), user.id, book.id, entry),
     listAttachments(getDb(), book.id, { entryId: entry.id }),
     reconciledStatements(getDb(), entry.id),
+    classLabelMap(getDb(), book.id),
   ]);
+  // Lines keep their classes even if the book stops tracking them, so show any there are.
+  const showClass = book.classTracking || lines.some((l) => l.classId);
   const reconciledText = statements[0]
     ? `Reconciled on the ${statements[0].accountName} statement ending ${formatDay(statements[0].statementDate)}.`
     : undefined;
@@ -179,6 +183,11 @@ async function EntryContent({
                 <th scope="col" className="py-2 pr-3 font-medium">
                   Account
                 </th>
+                {showClass ? (
+                  <th scope="col" className="py-2 pr-3 font-medium">
+                    Class
+                  </th>
+                ) : null}
                 <th scope="col" className="py-2 pr-3 font-medium">
                   Memo
                 </th>
@@ -203,6 +212,18 @@ async function EntryContent({
                       {l.accountName}
                     </Link>
                   </td>
+                  {showClass ? (
+                    <td className="py-2.5 pr-3">
+                      {l.classId ? (
+                        <Link
+                          href={`${base}/ledger?${new URLSearchParams({ range: "all", class: l.classId })}`}
+                          className="hover:underline"
+                        >
+                          {classNames.get(l.classId) ?? "Class"}
+                        </Link>
+                      ) : null}
+                    </td>
+                  ) : null}
                   <td className="py-2.5 pr-3 text-ink-muted">{l.memo}</td>
                   <td className="py-2.5 pr-3 text-right">
                     <Money cents={l.debitCents} blankZero />
@@ -215,7 +236,7 @@ async function EntryContent({
             </tbody>
             <tfoot>
               <tr className="font-semibold">
-                <td className="py-2.5 pr-3" colSpan={2}>
+                <td className="py-2.5 pr-3" colSpan={showClass ? 3 : 2}>
                   Total
                 </td>
                 <td className="py-2.5 pr-3 text-right">

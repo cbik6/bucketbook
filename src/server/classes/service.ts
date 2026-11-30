@@ -3,9 +3,11 @@ import { z } from "zod";
 import {
   CLASS_NAME_MAX,
   type ClassLike,
+  type ClassOption,
   UNCLASSIFIED,
   classAndDescendants,
   classLabels,
+  classOptions,
   classTree,
   wouldMakeLoop,
 } from "@/lib/classes";
@@ -84,6 +86,41 @@ export function resolveClassFilter(
     id: value,
     label: classLabels(rows).get(value) ?? "",
     ids: classAndDescendants(rows, value),
+  };
+}
+
+export type ReportClassFilter = {
+  rows: ClassRef[];
+  /** Every class, archived ones marked, for the filter list. */
+  options: ClassOption[];
+  filter: ClassFilter | null;
+  /** The value to keep in links: a class id, "none", or "". */
+  value: string;
+  /** For the report queries. */
+  scope: string[] | "none" | undefined;
+};
+
+/**
+ * A report page's class filter, or null when the book doesn't track classes
+ * (then a class in the address bar is ignored and the report shows everything).
+ */
+export async function reportClassFilter(
+  db: DbOrTx,
+  book: { id: string; classTracking: boolean },
+  raw: string | undefined,
+): Promise<ReportClassFilter | null> {
+  if (!book.classTracking) return null;
+  const rows = await classChoices(db, book.id);
+  const filter = resolveClassFilter(rows, raw);
+  return {
+    rows,
+    options: classOptions(
+      rows,
+      rows.map((r) => r.id),
+    ),
+    filter,
+    value: !filter ? "" : filter.kind === "none" ? UNCLASSIFIED : filter.id,
+    scope: !filter ? undefined : filter.kind === "none" ? "none" : filter.ids,
   };
 }
 
