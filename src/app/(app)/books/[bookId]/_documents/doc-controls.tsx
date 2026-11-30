@@ -129,12 +129,15 @@ export function VoidForm({
   label,
   minDate,
   reconciledNote,
+  movesStock,
 }: {
   bookId: string;
   documentId: string;
   label: string;
   minDate: string;
   reconciledNote?: string;
+  /** It moved inventory: voided on its own date, as if it never happened. */
+  movesStock?: boolean;
 }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
@@ -158,20 +161,33 @@ export function VoidForm({
       className="flex max-w-xl flex-col gap-3 rounded-xl border border-rule p-4"
     >
       <FormError message={state.error} />
-      <p className="text-sm text-ink">
-        Voiding posts a reversal of its entry, so it stops counting from that date. It stays on the
-        list, marked void.
-      </p>
-      <Field label="Void as of" htmlFor={`${uid}-date`}>
-        <TextInput
-          id={`${uid}-date`}
-          name="voidDate"
-          type="date"
-          defaultValue={minDate}
-          min={minDate}
-          className="tabular max-w-[12rem]"
-        />
-      </Field>
+      {movesStock ? (
+        <>
+          <input type="hidden" name="voidDate" value={minDate} />
+          <p className="text-sm text-ink">
+            This {label} moved inventory, so voiding reverses it on its own date, as if it never
+            happened: its stock comes out of the stock ledger, and later sales are recosted. It
+            stays on the list, marked void.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-ink">
+            Voiding posts a reversal of its entry, so it stops counting from that date. It stays on
+            the list, marked void.
+          </p>
+          <Field label="Void as of" htmlFor={`${uid}-date`}>
+            <TextInput
+              id={`${uid}-date`}
+              name="voidDate"
+              type="date"
+              defaultValue={minDate}
+              min={minDate}
+              className="tabular max-w-[12rem]"
+            />
+          </Field>
+        </>
+      )}
       {reconciledNote ? (
         <label className="flex items-start gap-2 text-sm">
           <input

@@ -22,6 +22,7 @@ import { bankableAccounts } from "@/server/bank/accounts";
 import type { BookWithRole } from "@/server/books/service";
 import { getDb } from "@/server/db/client";
 import { type DocumentFilter, getDocument, listDocuments } from "@/server/documents/service";
+import { itemChoices } from "@/server/inventory/service";
 import { entryFormAccounts, lineClassSetup, serverToday } from "@/server/ledger/page-data";
 import { contactChoices } from "@/server/payees/service";
 import { reconciledStatements } from "@/server/reconcile/service";
@@ -269,7 +270,7 @@ export async function DocFormPage({
   const detail = documentId ? await getDocument(getDb(), book.id, documentId) : null;
   if (documentId && (!detail || detail.doc.kind !== kind)) notFound();
   if (detail?.doc.status === "void") notFound();
-  const [parties, { groups, defaults }, statements, classes] = await Promise.all([
+  const [parties, { groups, defaults }, statements, classes, items] = await Promise.all([
     contactChoices(getDb(), book.id, kind === "invoice" ? "customer" : "vendor"),
     formAccounts(
       book.id,
@@ -281,6 +282,7 @@ export async function DocFormPage({
       book,
       detail?.lines.map((l) => l.classId),
     ),
+    itemChoices(getDb(), book.id),
   ]);
   const posted = Boolean(detail && detail.doc.status !== "draft");
   const nextNumber =
@@ -315,6 +317,7 @@ export async function DocFormPage({
           cancelHref={detail ? `${base}/${detail.doc.id}` : base}
           partiesHref={`/books/${book.id}/${kind === "invoice" ? "customers" : "vendors"}`}
           classes={classes}
+          items={items}
           initial={
             detail
               ? {
@@ -333,6 +336,7 @@ export async function DocFormPage({
                     ),
                     accountId: l.accountId,
                     classId: l.classId ?? "",
+                    itemId: l.itemId ?? "",
                   })),
                 }
               : undefined
@@ -491,7 +495,22 @@ export async function DocDetailPage({
             <tbody>
               {lines.map((l) => (
                 <tr key={l.id} className="border-b border-rule">
-                  <td className="py-2.5 pr-3">{l.description}</td>
+                  <td className="py-2.5 pr-3">
+                    {l.itemId && l.itemName ? (
+                      <Link
+                        href={`${base}/items/${l.itemId}`}
+                        className="block text-[0.8125rem] font-medium text-signal-ink hover:underline"
+                      >
+                        {l.itemName}
+                      </Link>
+                    ) : null}
+                    {l.description}
+                    {kind === "invoice" && l.stockCostCents !== null ? (
+                      <span className="block text-[0.8125rem] text-ink-muted">
+                        Cost {formatCents(-l.stockCostCents)}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="py-2.5 pr-3">
                     <Link href={`${base}/accounts/${l.accountId}`} className="hover:underline">
                       {l.accountName}
@@ -533,6 +552,19 @@ export async function DocDetailPage({
               {formatEntryNumber(detail.entryNumber!)}
             </Link>
             , dated {formatDay(doc.issueDate)}.
+            {detail.inventoryEntry && !detail.inventoryEntry.reversed ? (
+              <>
+                {" "}
+                Its cost of goods sold is{" "}
+                <Link
+                  href={`${base}/journal/${detail.inventoryEntry.id}`}
+                  className="font-medium text-signal-ink underline"
+                >
+                  {formatEntryNumber(detail.inventoryEntry.entryNumber)}
+                </Link>
+                , kept in step with the stock ledger.
+              </>
+            ) : null}
           </p>
         ) : (
           <p className="text-sm text-ink-muted">
@@ -621,6 +653,7 @@ export async function DocDetailPage({
                 label={label}
                 minDate={doc.issueDate}
                 reconciledNote={reconciledNote}
+                movesStock={lines.some((l) => l.stockCostCents !== null)}
               />
             )}
           </section>

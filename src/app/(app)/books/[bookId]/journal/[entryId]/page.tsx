@@ -16,7 +16,8 @@ import { getDb } from "@/server/db/client";
 import { NotFoundError } from "@/server/errors";
 import { loadBookForPage } from "@/server/guards";
 import { documentsForEntry } from "@/server/documents/service";
-import { DOCUMENT_ENTRY_KINDS, getEntryDetail } from "@/server/ledger/service";
+import { adjustmentForEntry, invoiceForInventoryEntry } from "@/server/inventory/service";
+import { APP_KEPT_ENTRY_KINDS, getEntryDetail } from "@/server/ledger/service";
 import type { EntryKind } from "@/server/db/schema";
 import { classLabelMap } from "@/server/classes/service";
 import { Attachments } from "../../attachments";
@@ -42,17 +43,23 @@ async function EntryContent({
     throw e;
   });
   const { entry, lines, versions, reversedBy, reverses, shownVersion, versionHeader } = detail;
-  const [bank, files, statements, classNames, docs] = await Promise.all([
+  // An inventory entry (or its reversal) belongs to an invoice or an adjustment.
+  const inventoryEntryId =
+    entry.kind === "inventory" ? entry.id : reverses?.kind === "inventory" ? reverses.id : null;
+  const [bank, files, statements, classNames, docs, soldOn, adjustment] = await Promise.all([
     entryBankContext(getDb(), user.id, book.id, entry),
     listAttachments(getDb(), book.id, { entryId: entry.id }),
     reconciledStatements(getDb(), entry.id),
     classLabelMap(getDb(), book.id),
     documentsForEntry(getDb(), book.id, entry.id),
+    inventoryEntryId ? invoiceForInventoryEntry(getDb(), book.id, inventoryEntryId) : null,
+    inventoryEntryId ? adjustmentForEntry(getDb(), book.id, inventoryEntryId) : null,
   ]);
   // Lines keep their classes even if the book stops tracking them, so show any there are.
   const showClass = book.classTracking || lines.some((l) => l.classId);
-  // Entries of invoices, bills and payments change from the document's page.
-  const fromDocument = DOCUMENT_ENTRY_KINDS.includes(entry.kind as EntryKind);
+  // Entries of invoices, bills and payments change from the document's page, and
+  // inventory entries are kept from the stock ledger.
+  const fromDocument = APP_KEPT_ENTRY_KINDS.includes(entry.kind as EntryKind);
   const reconciledText = statements[0]
     ? `Reconciled on the ${statements[0].accountName} statement ending ${formatDay(statements[0].statementDate)}.`
     : undefined;
@@ -170,6 +177,37 @@ async function EntryContent({
               </span>
             ))}
             .{fromDocument ? " Edit or void it there." : ""}
+          </p>
+        ) : null}
+
+        {inventoryEntryId && (soldOn || adjustment) ? (
+          <p className="rounded-xl border border-rule bg-sunken px-4 py-3 text-sm">
+            {entry.kind === "reversal" ? "This entry takes back " : "This entry posts "}
+            {soldOn ? (
+              <>
+                the cost of goods sold on{" "}
+                <Link
+                  href={`${base}/invoices/${soldOn.id}`}
+                  className="font-medium text-signal-ink underline"
+                >
+                  invoice {soldOn.number}
+                </Link>
+                .
+              </>
+            ) : (
+              <>
+                an{" "}
+                <Link
+                  href={`${base}/items/adjust`}
+                  className="font-medium text-signal-ink underline"
+                >
+                  inventory adjustment
+                </Link>
+                .
+              </>
+            )}{" "}
+            Bucketbook keeps it in step with the stock ledger: when an earlier purchase or sale
+            changes, it gets a new version with the new cost.
           </p>
         ) : null}
 

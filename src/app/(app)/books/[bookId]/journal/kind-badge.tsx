@@ -17,6 +17,7 @@ export function KindBadge({
   if (kind === "invoice") badges.push("Invoice");
   if (kind === "bill") badges.push("Bill");
   if (kind === "payment") badges.push("Payment");
+  if (kind === "inventory") badges.push("Inventory");
   if (reversed) badges.push("Reversed");
   if (version && version > 1) badges.push(`Edited, v${version}`);
   return (

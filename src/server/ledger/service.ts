@@ -986,11 +986,18 @@ export async function openingBalanceState(db: DbOrTx, bookId: string) {
   const plans = new Map((await planAnchors(db, bookId)).map((p) => [p.accountId, p]));
   const live = await liveOpeningEntries(db, bookId);
   const obe = all.find((a) => a.systemRole === "opening_balance_equity");
+  // Inventory accounts start from opening stock (an inventory adjustment), so they tie to the stock.
+  const inventory = await inventoryAccountIds(
+    db,
+    bookId,
+    all.map((a) => a.id),
+  );
   const eligible: OpeningAccount[] = all
     .filter(
       (a) =>
         ["asset", "liability", "equity"].includes(a.type) &&
         !a.systemRole &&
+        !inventory.has(a.id) &&
         !a.isBucket &&
         (a.allowsPosting || a.bucketsEnabled) &&
         (!a.archivedAt || anchorBy.has(a.id)),
@@ -1396,7 +1403,7 @@ export type EntryDetail = {
     createdByName: string | null;
   }[];
   reversedBy: { id: string; entryNumber: number } | null;
-  reverses: { id: string; entryNumber: number } | null;
+  reverses: { id: string; entryNumber: number; kind: string } | null;
 };
 
 export async function getEntryDetail(
@@ -1454,7 +1461,11 @@ export async function getEntryDetail(
     .where(eq(journalEntries.reversesEntryId, entryId));
   const [reverses] = entry.reversesEntryId
     ? await db
-        .select({ id: journalEntries.id, entryNumber: journalEntries.entryNumber })
+        .select({
+          id: journalEntries.id,
+          entryNumber: journalEntries.entryNumber,
+          kind: journalEntries.kind,
+        })
         .from(journalEntries)
         .where(eq(journalEntries.id, entry.reversesEntryId))
     : [];

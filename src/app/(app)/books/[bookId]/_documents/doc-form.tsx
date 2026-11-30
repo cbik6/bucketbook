@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useActionState, useEffect, useId, useMemo, useState } from "react";
 import { AccountPicker } from "@/components/account-picker";
 import { ClassPicker } from "@/components/class-picker";
+import { ItemPicker } from "@/components/item-picker";
 import { Button, IconButton, buttonClass } from "@/components/ui/button";
 import { Field, FormError, SelectInput, TextInput, inputClass } from "@/components/ui/field";
 import type { AccountOptionGroup } from "@/lib/account-options";
@@ -21,6 +22,7 @@ import {
 import { formatDay } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import type { ActionState } from "@/server/action-state";
+import type { ItemChoice } from "@/server/inventory/service";
 import type { ClassSetup } from "@/server/ledger/page-data";
 
 export type PartyChoice = {
@@ -42,10 +44,14 @@ const blank = (accountId = ""): Line => ({
   unitPrice: "",
   accountId,
   classId: "",
+  itemId: "",
 });
 
 /** Nothing typed yet (an account alone, filled in for you, doesn't count). */
-const isEmpty = (l: DraftDocLine) => !l.description.trim() && !l.unitPrice.trim();
+const isEmpty = (l: DraftDocLine) => !l.description.trim() && !l.unitPrice.trim() && !l.itemId;
+
+const priceText = (cents: number | null) =>
+  cents === null ? "" : formatCents(cents, { showSymbol: false }).replace(/,/g, "");
 
 /** Keeps one empty line at the end, so there's always somewhere to type. */
 function withSpare(ls: Line[], accountId: string): Line[] {
@@ -77,6 +83,7 @@ export function DocForm({
   cancelHref,
   partiesHref,
   classes,
+  items = [],
 }: {
   kind: DocKind;
   action: (prev: ActionState, formData: FormData) => Promise<ActionState>;
@@ -94,6 +101,8 @@ export function DocForm({
   partiesHref: string;
   /** The book's classes, when it tracks them: each line gets a Class picker. */
   classes?: ClassSetup | null;
+  /** The book's items, when it has any: each line gets an Item picker. */
+  items?: ItemChoice[];
 }) {
   const uid = useId();
   const labels = DOC_LABELS[kind];
@@ -147,6 +156,41 @@ export function DocForm({
       ),
     );
 
+  /** Picking an item fills in the line: its description, price and account. */
+  const pickItem = (key: number, itemId: string) => {
+    const item = items.find((x) => x.id === itemId);
+    if (!item) {
+      update(key, { itemId: "" });
+      return;
+    }
+    const price = kind === "invoice" ? item.salePriceCents : item.purchaseCostCents;
+    const account =
+      kind === "invoice"
+        ? item.incomeAccountId
+        : item.type === "inventory"
+          ? item.inventoryAccountId
+          : item.expenseAccountId;
+    setLines((ls) =>
+      withSpare(
+        ls.map((l) =>
+          l.key === key
+            ? {
+                ...l,
+                itemId,
+                description: item.description || item.name,
+                unitPrice: price === null ? l.unitPrice : priceText(price),
+                accountId: account || l.accountId,
+                quantity: l.quantity || "1",
+              }
+            : l,
+        ),
+        defaultAccount,
+      ),
+    );
+  };
+  const stockLine = (l: DraftDocLine) =>
+    kind === "bill" && items.find((x) => x.id === l.itemId)?.type === "inventory";
+
   const remove = (key: number) =>
     setLines((ls) =>
       withSpare(
@@ -166,12 +210,13 @@ export function DocForm({
     lines: lines
       .filter((l) => !isEmpty(l))
       // A line's class is kept even when the book has stopped tracking classes.
-      .map(({ description, quantity, unitPrice, accountId, classId }) => ({
+      .map(({ description, quantity, unitPrice, accountId, classId, itemId }) => ({
         description,
         quantity,
         unitPrice,
         accountId,
         classId: classId ?? "",
+        itemId: itemId ?? "",
       })),
   });
 
@@ -332,7 +377,7 @@ export function DocForm({
           </p>
         ) : null}
         <div className="hidden grid-cols-[minmax(0,2fr)_5rem_7rem_minmax(0,1.4fr)_7rem_2.25rem] gap-2 px-0.5 text-xs text-ink-muted lg:grid">
-          <span>Description</span>
+          <span>{items.length ? "Item and description" : "Description"}</span>
           <span className="text-right">Qty</span>
           <span className="text-right">Price</span>
           <span>{kind === "invoice" ? "Income account" : "Expense account"}</span>
@@ -348,14 +393,24 @@ export function DocForm({
                 key={l.key}
                 className="grid grid-cols-2 gap-2 rounded-xl border border-rule p-3 lg:grid-cols-[minmax(0,2fr)_5rem_7rem_minmax(0,1.4fr)_7rem_2.25rem] lg:items-center lg:rounded-none lg:border-0 lg:p-0"
               >
-                <input
-                  aria-label={`Line ${n} description`}
-                  className={`${inputClass} col-span-2 lg:col-span-1`}
-                  value={l.description}
-                  maxLength={500}
-                  placeholder="What it's for"
-                  onChange={(e) => update(l.key, { description: e.target.value })}
-                />
+                <div className="col-span-2 flex flex-col gap-2 lg:col-span-1">
+                  {items.length ? (
+                    <ItemPicker
+                      label={`Line ${n} item`}
+                      value={l.itemId ?? ""}
+                      onChange={(v) => pickItem(l.key, v)}
+                      options={items}
+                    />
+                  ) : null}
+                  <input
+                    aria-label={`Line ${n} description`}
+                    className={inputClass}
+                    value={l.description}
+                    maxLength={500}
+                    placeholder="What it's for"
+                    onChange={(e) => update(l.key, { description: e.target.value })}
+                  />
+                </div>
                 <input
                   aria-label={`Line ${n} quantity`}
                   className={`${inputClass} tabular text-right`}
@@ -378,6 +433,8 @@ export function DocForm({
                     onChange={(v) => update(l.key, { accountId: v })}
                     groups={groups}
                     order={kind === "invoice" ? "in" : "out"}
+                    // Stock bought on a bill always goes to the item's inventory account.
+                    disabled={stockLine(l)}
                   />
                   {classes ? (
                     <ClassPicker
@@ -466,8 +523,8 @@ export function DocForm({
         {posted
           ? `Saving records a new version of this ${labels.one.toLowerCase()}'s journal entry. The old version stays in its history.`
           : kind === "invoice"
-            ? "Issuing posts it: Accounts Receivable goes up by the total, and each line's income account by its amount. A draft posts nothing."
-            : "Entering posts it: each line's expense goes up by its amount, and Accounts Payable by the total. A draft posts nothing."}
+            ? "Issuing posts it: Accounts Receivable goes up by the total, and each line's income account by its amount. Inventory items also move their cost from Inventory Asset to Cost of Goods Sold. A draft posts nothing."
+            : "Entering posts it: each line's expense goes up by its amount (inventory items go to Inventory Asset and count as stock), and Accounts Payable by the total. A draft posts nothing."}
       </p>
     </form>
   );

@@ -15,6 +15,7 @@ import {
   Landmark,
   ListTree,
   NotebookPen,
+  Package,
   PiggyBank,
   Receipt,
   Settings2,
@@ -48,7 +49,7 @@ export function NavLinks({
   admin?: boolean;
   /** The book tracks classes: Setup gets the Classes page. */
   classes?: boolean;
-  /** The book uses invoices and bills (Book settings). */
+  /** The book uses invoices and bills (Book settings): adds Invoices, Bills and Items. */
   invoices?: boolean;
 }) {
   const pathname = usePathname();
@@ -61,6 +62,7 @@ export function NavLinks({
       ? [
           { href: `${b}/invoices`, label: "Invoices", Icon: FileText },
           { href: `${b}/bills`, label: "Bills", Icon: Receipt },
+          { href: `${b}/items`, label: "Items", Icon: Package },
         ]
       : []),
     { href: `${b}/accounts`, label: "Chart of accounts", Icon: ListTree },

@@ -23,6 +23,8 @@ import {
   toCsv,
 } from "@/server/reports/service";
 import { agingReport } from "@/server/reports/receivables";
+import { inventoryValuation, salesByItem } from "@/server/reports/inventory";
+import { formatQuantity } from "@/lib/documents";
 
 const indent = (l: ReportLine) => `${"  ".repeat(l.depth)}${l.name}`;
 
@@ -265,12 +267,62 @@ export async function GET(
       ];
       break;
     }
+    case "inventory-valuation": {
+      const asOf = param("asOf", today);
+      const r = await inventoryValuation(db, book.id, asOf);
+      rows = [
+        ["Item", "SKU", "Unit", "On hand", "Unit cost", `Value ${asOf}`],
+        ...r.rows.map((x) => [
+          x.name,
+          x.sku ?? "",
+          x.unit ?? "",
+          formatQuantity(x.quantityMilli),
+          x.unitCostCents === null ? "" : centsCsv(x.unitCostCents),
+          centsCsv(x.valueCents),
+        ]),
+        ["Total inventory", "", "", "", "", centsCsv(r.totalCents)],
+        ...r.accounts.map((a) => [
+          `${a.name} (Balance Sheet)`,
+          "",
+          "",
+          "",
+          "",
+          centsCsv(a.ledgerCents),
+        ]),
+      ];
+      break;
+    }
+    case "sales-by-item": {
+      const r = await salesByItem(db, book.id, { from, to });
+      rows = [
+        ["Item", "Type", "Unit", "Quantity", "Revenue", "Cost of goods sold", "Gross margin"],
+        ...r.map((x) => [
+          x.name,
+          x.type,
+          x.unit ?? "",
+          formatQuantity(x.quantityMilli),
+          centsCsv(x.revenueCents),
+          centsCsv(x.cogsCents),
+          centsCsv(x.grossMarginCents),
+        ]),
+        [
+          "Total",
+          "",
+          "",
+          "",
+          centsCsv(r.reduce((n, x) => n + x.revenueCents, 0)),
+          centsCsv(r.reduce((n, x) => n + x.cogsCents, 0)),
+          centsCsv(r.reduce((n, x) => n + x.grossMarginCents, 0)),
+        ],
+      ];
+      break;
+    }
     default:
       return new Response("Not found.", { status: 404 });
   }
 
   const name =
-    `${book.name}-${report}${["profit-loss", "balance-sheet", "budget-vs-actuals", "net-worth"].includes(report) ? `-${basis}` : ""}-${["balance-sheet", "receivables-aging", "payables-aging", "open-invoices", "unpaid-bills"].includes(report) ? param("asOf", today) : `${from}-to-${to}`}`
+    `${book.name}-${report}${["profit-loss", "balance-sheet", "budget-vs-actuals", "net-worth"].includes(report) ? `-${basis}` : ""}-${["balance-sheet", "receivables-aging", "payables-aging", "open-invoices", "unpaid-bills", "inventory-valuation"].includes(report) ? param("asOf", today) : `${from}-to-${to}`}`
       .replace(/[^A-Za-z0-9._-]+/g, "-")
       .slice(0, 120);
   return new Response(toCsv(rows), {

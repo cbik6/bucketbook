@@ -17,6 +17,7 @@ import {
   setInvoiceSettingsAction,
 } from "../../actions";
 import { setClassTrackingAction } from "../classes/actions";
+import { setInventoryMethodAction } from "../items/actions";
 
 /** Invoices and bills: the menu toggle, report basis, numbering, terms and sender block. */
 export function InvoiceSettingsForm({
@@ -63,8 +64,8 @@ export function InvoiceSettingsForm({
         <span>
           Use invoices and bills in this book
           <span className="block text-ink-muted">
-            Adds Invoices, Bills, Customers and Vendors to the menu. Turning it off only hides them;
-            nothing is removed.
+            Adds Invoices, Bills, Items, Customers and Vendors to the menu. Turning it off only
+            hides them; nothing is removed.
           </span>
         </span>
       </label>
@@ -148,6 +149,73 @@ export function InvoiceSettingsForm({
         <div>
           <Button variant="secondary" onClick={save} pending={pending} pendingLabel="Saving">
             Save
+          </Button>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
+
+/** How inventory is costed: FIFO or average, fixed once the book has stock. */
+export function InventoryMethodForm({
+  bookId,
+  method,
+  locked,
+  canEdit,
+}: {
+  bookId: string;
+  method: string;
+  /** The book has stock movements, so the method can't change. */
+  locked: boolean;
+  canEdit: boolean;
+}) {
+  const uid = useId();
+  const [value, setValue] = useState(method);
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string>();
+  const save = () =>
+    startTransition(async () => {
+      const r = await setInventoryMethodAction(bookId, value);
+      if (r.error) setError(r.error);
+      else {
+        setError(undefined);
+        toast.success(r.success ?? "Saved.");
+      }
+    });
+  return (
+    <fieldset disabled={!canEdit || locked} className="flex max-w-xl flex-col gap-4">
+      <FormError message={error} />
+      <Field
+        label="Costing method"
+        htmlFor={`${uid}-method`}
+        hint={
+          locked
+            ? "This book already has stock, so its method stays as it is: changing it would change the cost of every sale already in the books."
+            : value === "average"
+              ? "Average: each sale costs the average of what's on hand, updated with every purchase."
+              : "FIFO: each sale uses up the oldest stock first, at what it cost."
+        }
+      >
+        <SelectInput
+          id={`${uid}-method`}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          className="max-w-xs"
+        >
+          <option value="fifo">FIFO (first in, first out)</option>
+          <option value="average">Average cost</option>
+        </SelectInput>
+      </Field>
+      {canEdit && !locked ? (
+        <div>
+          <Button
+            variant="secondary"
+            onClick={save}
+            pending={pending}
+            pendingLabel="Saving"
+            disabled={value === method}
+          >
+            Save costing method
           </Button>
         </div>
       ) : null}

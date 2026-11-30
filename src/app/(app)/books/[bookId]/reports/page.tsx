@@ -5,10 +5,12 @@ import {
   Gauge,
   Landmark,
   LineChart,
+  Package,
   PiggyBank,
   Receipt,
   Scale,
   Store,
+  Tag,
 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -98,6 +100,18 @@ const DOCUMENT_REPORTS: Report[] = [
     title: "A/P aging and unpaid bills",
     text: "What you owe each vendor, by how late it is.",
     Icon: Receipt,
+  },
+  {
+    slug: "inventory-valuation",
+    title: "Inventory valuation",
+    text: "What's on hand on a date, and what it cost.",
+    Icon: Package,
+  },
+  {
+    slug: "sales-by-item",
+    title: "Sales by item",
+    text: "Quantity, revenue, cost of goods sold and margin for each item.",
+    Icon: Tag,
   },
 ];
 

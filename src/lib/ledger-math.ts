@@ -146,6 +146,8 @@ export function entryLabel(kind: string, entryNumber: number): string {
       return "Bill";
     case "payment":
       return "Payment";
+    case "inventory":
+      return "Inventory";
     default:
       return formatEntryNumber(entryNumber);
   }
