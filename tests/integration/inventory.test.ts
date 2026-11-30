@@ -780,3 +780,94 @@ describe("inventory: database guards", () => {
     );
   });
 });
+
+describe("inventory: document life cycle", () => {
+  it("a draft moves no stock until it's issued", async () => {
+    const ctx = await setup("fifo");
+    await bill(ctx, "2026-01-01", [{ quantity: "10", unitPrice: "3" }]);
+    const draft = await createDocument(getDb(), ctx.actor, ctx.bookId, "invoice", {
+      payeeId: ctx.customer.id,
+      issueDate: "2026-01-10",
+      termsDays: 30,
+      lines: docLines(ctx, "invoice", [{ quantity: "4", unitPrice: "10" }]),
+      issue: false,
+    });
+    expect(await cogsOf(draft.id)).toBe(0);
+    expect((await listItems(getDb(), ctx.bookId))[0]!.onHandMilli).toBe(10000);
+    const d = (await getDocument(getDb(), ctx.bookId, draft.id))!;
+    await updateDocument(getDb(), ctx.actor, ctx.bookId, draft.id, {
+      payeeId: d.doc.payeeId,
+      number: d.doc.number,
+      issueDate: d.doc.issueDate,
+      termsDays: 30,
+      lines: docLines(ctx, "invoice", [{ quantity: "4", unitPrice: "10" }]),
+      issue: true,
+    });
+    expect(await cogsOf(draft.id)).toBe(1200);
+    await expectTied(ctx);
+  });
+
+  it("taking the item off an invoice reverses its cost; putting it back posts it again", async () => {
+    const ctx = await setup("fifo");
+    await bill(ctx, "2026-01-01", [{ quantity: "10", unitPrice: "3" }]);
+    const i1 = await invoice(ctx, "2026-01-10", [{ quantity: "2", unitPrice: "10" }]);
+    const first = (await cogsEntry(ctx, i1.id))!.entry.id;
+    await editDoc(ctx, i1.id, {
+      lines: [{ itemId: "", quantity: "2", unitPrice: "10", description: "Labor" }],
+    });
+    expect(await cogsOf(i1.id)).toBe(0);
+    const [reversal] = await getDb()
+      .select()
+      .from(journalEntries)
+      .where(eq(journalEntries.reversesEntryId, first));
+    expect(reversal).toBeDefined();
+    expect(await accountNetCents(getDb(), ctx.cogs)).toBe(0);
+    await editDoc(ctx, i1.id, { lines: [{ quantity: "3", unitPrice: "10" }] });
+    const again = (await cogsEntry(ctx, i1.id))!;
+    expect(again.entry.id).not.toBe(first);
+    expect(await cogsOf(i1.id)).toBe(900);
+    await expectTied(ctx);
+  });
+
+  it("a sale uses the item's cost of goods sold account as it was when saved", async () => {
+    const ctx = await setup("fifo");
+    await bill(ctx, "2026-01-01", [{ quantity: "10", unitPrice: "3" }]);
+    const i1 = await invoice(ctx, "2026-01-10", [{ quantity: "1", unitPrice: "10" }]);
+    await saveItem(getDb(), ctx.actor, ctx.bookId, ctx.widget.id, {
+      name: "Widget",
+      type: "inventory",
+      expenseAccountId: ctx.id("Shrinkage"),
+      inventoryAccountId: ctx.inventory,
+    });
+    const i2 = await invoice(ctx, "2026-01-11", [{ quantity: "1", unitPrice: "10" }]);
+    expect((await cogsEntry(ctx, i1.id))!.lines[0]!.accountName).toBe("Cost of Goods Sold");
+    expect((await cogsEntry(ctx, i2.id))!.lines[0]!.accountName).toBe("Shrinkage");
+  });
+
+  it("refuses an archived item on a new line", async () => {
+    const ctx = await setup("fifo");
+    const { setItemArchived } = await import("@/server/inventory/service");
+    await setItemArchived(getDb(), ctx.actor, ctx.bookId, ctx.widget.id, true);
+    await expectRefused(
+      bill(ctx, "2026-01-01", [{ quantity: "1", unitPrice: "3" }]),
+      /Widget is archived/,
+    );
+  });
+
+  it("an archived book with inventory can still be deleted", async () => {
+    const ctx = await setup("fifo");
+    await bill(ctx, "2026-01-01", [{ quantity: "10", unitPrice: "3" }]);
+    await invoice(ctx, "2026-01-10", [{ quantity: "2", unitPrice: "10" }]);
+    await createAdjustment(getDb(), ctx.actor, ctx.bookId, {
+      kind: "quantity",
+      adjustmentDate: "2026-01-11",
+      accountId: ctx.id("Shrinkage"),
+      lines: [{ itemId: ctx.widget.id, quantity: "-1" }],
+    });
+    const { deleteBook, setBookArchived } = await import("@/server/books/service");
+    await setBookArchived(getDb(), ctx.actor, ctx.bookId, true);
+    await deleteBook(getDb(), ctx.actor, ctx.bookId, "Shop LLC");
+    const left = await getDb().select().from(stockMovements);
+    expect(left).toHaveLength(0);
+  });
+});
